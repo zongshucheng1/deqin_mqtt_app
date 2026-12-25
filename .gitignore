@@ -7,3 +7,16 @@ unpackage/
 .offline-build/
 /.hbuilderx/
 /.idea/
+
+# Local Android signing files and packaged releases
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.key
+key.properties
+signing.properties
+local.properties
+*.apk
+*.aab
+*.wgt

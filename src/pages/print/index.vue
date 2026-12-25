@@ -1,8 +1,13 @@
 <script setup lang="ts">
+import DeviceFilter from "../../components/DeviceFilter.vue";
 import AppArrow from "../../components/AppArrow.vue";
 import { ref, computed, onUnmounted } from "vue";
+import { mandatoryUpdate, registerWork } from "../../services/update-gate";
 import { onLoad } from "@dcloudio/uni-app";
 import AppShell from "../../components/AppShell.vue";
+import HelpButton from "../../components/HelpButton.vue";
+import PrintHelp from "../../components/PrintHelp.vue";
+import ReportRow from "../../components/ReportRow.vue";
 import AppIcon from "../../components/AppIcon.vue";
 import AsyncState from "../../components/AsyncState.vue";
 import PeriodPicker from "../../components/PeriodPicker.vue";
@@ -16,6 +21,9 @@ import {
   retryPrintJob,
   reprintJob,
   verifyPrintJob,
+  gpCopyBlocked,
+  gpConfirmedCopies,
+  canVerifyJob,
   canConfirmPcNotPrinted,
 } from "../../services/print-actions";
 import {
@@ -27,17 +35,22 @@ import {
 import {
   printPaper,
   printCreatedAt,
+  hasPrintHelp,
   printSubmissionText,
+  gpCopyProgress,
+  gpHardwareText,
   isWindowsQueueAccepted,
   printStatusText,
   printCompletionText,
   printQueueObservationText,
+  printQueueNoticeClass,
   printNeedsAttention,
 } from "../../domain/print-display";
 import {
   warehouses,
   warehouse,
   printStatusLabels,
+  originLabel,
 } from "../../domain/warehouse";
 const calendar = useFactoryDate();
 const jobs = ref<PrintJob[]>([]),
@@ -54,6 +67,7 @@ const jobs = ref<PrintJob[]>([]),
   dialog = ref<"verify" | "reprint" | "">(""),
   result = ref(""),
   queueCancelledAndNotPrinted = ref(false),
+  confirmedCopies = ref(0),
   reason = ref(""),
   labelChoice = ref(""),
   latestLabelId = ref(""),
@@ -70,26 +84,42 @@ const jobs = ref<PrintJob[]>([]),
     ["COMPLETED", "已完成处理（含已提交打印）"],
     ["CANCELLED", "已取消"],
   ];
-const options = [{ code: "", name: "全部仓库" }, ...warehouses];
+const deviceId = ref(""), warehouseId = ref("");
+const opened = ref(""), waiting = ref(0), attention = ref(0), from = ref(""), to = ref("");
+const openedJob = computed(()=>jobs.value.find(j=>j.id===opened.value));
+const dateRange = computed(()=>from.value||to.value ? {startDate:from.value||undefined,endDate:to.value||undefined} : periodRange(period.value,date.value));
+const waitingStates = ["WAITING_LABEL","QUEUED","WAITING_PRINTER"], attentionStates=["UNKNOWN","FAILED"];
+const place = (job:PrintJob) => session.locations.find(w=>String(w.id)===String(job.warehouseId));
+const canManageJob = (job:PrintJob) => session.manager && !!place(job)?.actions?.includes("REPRINT");
+async function taskCounts(rows:PrintJob[], total:number, snapshot:Record<string,unknown>) {
+  if(snapshot.status) return [waitingStates.includes(String(snapshot.status))?total:0, attentionStates.includes(String(snapshot.status))?total:0];
+  if(rows.length===total) return [rows.filter(j=>waitingStates.includes(j.status)).length, rows.filter(j=>attentionStates.includes(j.status)).length];
+  const counts=await Promise.all([...waitingStates,...attentionStates].map(status=>api.jobs({...snapshot,status,pageNum:1,pageSize:1}).then(r=>r.total)));
+  return [counts[0]+counts[1]+counts[2],counts[3]+counts[4]];
+}
+const locations = computed(() => session.locations.filter(w => w.actions?.includes("PRINT") && (!kind.value || w.warehouseType === kind.value)));
+const options = computed(() => [{ code: "", name: "全部授权仓库" }, ...warehouses.filter(w => session.printTypes.includes(w.code))]);
 const filtersOpen = ref(false);
 const filterCount = computed(
   () =>
-    Number(!!kind.value) +
+    Number(!!kind.value) + Number(!!warehouseId.value) + Number(!!deviceId.value) +
     Number(!!status.value) +
-    Number(period.value !== "全部"),
+    Number(period.value !== "全部" || !!from.value || !!to.value),
 );
 const filterSummary = computed(() => {
-  const range = periodRange(period.value, date.value);
+  const range = dateRange.value;
   const dates = !range.startDate
     ? "全部日期"
     : range.startDate === range.endDate
       ? chineseDate(range.startDate)
-      : `${chineseDate(range.startDate)} — ${chineseDate(range.endDate!)}`;
+      : `${chineseDate(range.startDate)} — ${(range.endDate ? chineseDate(range.endDate) : "至今")}`;
   return [
-    options.find((option) => option.code === kind.value)?.name,
+    options.value.find((option) => option.code === kind.value)?.name,
+    locations.value.find(w => w.id === warehouseId.value)?.warehouseName,
+    deviceId.value ? session.production?.devices.find(d => d.id === deviceId.value)?.name || deviceId.value : "",
     filters.find(([value]) => value === status.value)?.[1],
     dates,
-  ].join(" · ");
+  ].filter(Boolean).join(" · ");
 });
 const emptyTitle = computed(() =>
   filterCount.value
@@ -107,8 +137,11 @@ const emptyDescription = computed(() =>
 );
 async function resetFilters() {
   kind.value = "";
+  warehouseId.value = "";
+  deviceId.value = "";
   status.value = "";
   period.value = "全部";
+  from.value=""; to.value="";
   calendar.reset();
   await refresh();
 }
@@ -171,6 +204,10 @@ onLoad((q) => {
   recordId.value = String(q?.recordId || "");
 });
 const session = useSession();
+onUnmounted(registerWork({
+  kind: "verify", scope: () => session.currentScope(), id: () => selected.value?.id || "",
+  active: () => dialog.value === "verify" && !!selected.value,
+}));
 const dirty = computed(
   () =>
     !!dialog.value &&
@@ -187,18 +224,25 @@ async function closeDialog() {
   exit.reset();
 }
 const back = useGuardedBack(exit, dirty, busy, {
-  isOpen: () => !!dialog.value || historyOpen.value,
+  isOpen: () => !!dialog.value || historyOpen.value || !!opened.value,
   close: async () => {
     if (historyOpen.value) {
       historyOpen.value = false;
       historyGeneration++;
-    } else await closeDialog();
+    } else if(dialog.value) await closeDialog();
+    else opened.value="";
   },
+});
+const gpMultiCopy = computed(() => selected.value?.protocol === "GPRINTER_TSPL" && selected.value.copies > 1);
+const confirmedCopyChoices = computed(() => {
+  if (!selected.value || !gpMultiCopy.value) return [];
+  const minimum = gpConfirmedCopies(selected.value);
+  return Array.from({ length: Math.max(0, selected.value.copies - minimum) }, (_, index) => minimum + index);
 });
 const verificationChoices = computed(() =>
   [
-    ["PRINTED", "确认已出纸"],
-    ["NOT_PRINTED", "确认未出纸"],
+    ["PRINTED", "确认全部出纸"],
+    ["NOT_PRINTED", gpMultiCopy.value ? "有缺印份数" : "确认未出纸"],
     ["UNRESOLVED", "仍不明确"],
   ].filter(
     ([value]) =>
@@ -211,13 +255,16 @@ const reasonRequired = computed(
   () => dialog.value !== "verify" || result.value !== "PRINTED",
 );
 const query = () => ({
+  warehouseId: warehouseId.value || undefined,
   warehouseType: kind.value || undefined,
+  deviceId: deviceId.value || undefined,
   recordId: recordId.value || undefined,
   status: status.value || undefined,
-  ...periodRange(period.value, date.value),
+  ...dateRange.value,
 });
 let appliedQuery = query();
 const { loading, error, refresh, revision } = usePage(async () => {
+  if (!session.printTypes.length) throw new Error("当前岗位没有打印队列权限");
   calendar.sync(session.currentScope(), session.factory?.timezone);
   if (exit.accepted) {
     dialog.value = "";
@@ -226,9 +273,13 @@ const { loading, error, refresh, revision } = usePage(async () => {
   }
   exit.reset();
   page.value = 1;
+  if(Boolean(from.value)!==Boolean(to.value)) throw new Error("请同时选择开始日期和结束日期");
+  if(from.value && to.value && from.value>to.value) throw new Error("开始日期不能晚于结束日期");
   appliedQuery = query();
   const r = await api.jobs(appliedQuery);
+  [waiting.value, attention.value] = await taskCounts(r.rows,r.total,appliedQuery);
   jobs.value = r.rows;
+  if(opened.value && !jobs.value.some(job=>job.id===opened.value)) opened.value="";
   total.value = r.total;
 });
 async function more() {
@@ -276,8 +327,8 @@ async function act(job: PrintJob, action: "retry" | "cancel") {
 async function open(job: PrintJob, type: "verify" | "reprint") {
   if (busy.value) return;
   actionError.value = "";
-  if (type === "verify") {
-    // The list omits attempt receipts; verify against a fresh job and its current Windows evidence.
+  if (type === "verify" || job.protocol === "GPRINTER_TSPL") {
+    // Use the current attempt and its per-copy receipts when making a recovery decision.
     const scope = session.currentScope();
     busy.value = true;
     try {
@@ -289,7 +340,12 @@ async function open(job: PrintJob, type: "verify" | "reprint") {
     } finally {
       busy.value = false;
     }
-    if (!["SUBMITTED", "UNKNOWN"].includes(job.status)) {
+    if (type === "reprint" && gpCopyBlocked(job)) {
+      await refresh();
+      actionError.value = "原任务正在处理或等待核验，暂不能补打";
+      return;
+    }
+    if (type === "verify" && !canVerifyJob(job)) {
       await refresh();
       actionError.value = "任务状态已更新，当前无需人工核验";
       return;
@@ -297,6 +353,7 @@ async function open(job: PrintJob, type: "verify" | "reprint") {
   }
   exit.reset();
   selected.value = job;
+  confirmedCopies.value = gpConfirmedCopies(job);
   dialog.value = type;
   reason.value = "";
   result.value = "";
@@ -304,12 +361,21 @@ async function open(job: PrintJob, type: "verify" | "reprint") {
   labelChoice.value = job.labelId || "";
   latestLabelId.value = "";
   actionError.value = "";
-  if (type === "reprint") {
+  if (type === "reprint" && !(job.protocol === "GPRINTER_TSPL" && job.status === "UNKNOWN")) {
+    busy.value = true;
+    const scope = session.currentScope();
     try {
       const label = await api.latestLabel(job.recordId);
-      if (label.status === "READY") latestLabelId.value = label.id;
+      if (scope !== session.currentScope() || selected.value?.id !== job.id) return;
+      if (label.status === "RECYCLED") {
+        dialog.value = "";
+        selected.value = undefined;
+        actionError.value = "原标签图片已回收。如批次已恢复在库，请从批次详情生成新版本。";
+      } else if (label.status === "READY") latestLabelId.value = label.id;
     } catch {
       /* Original immutable label can still be explicitly chosen. */
+    } finally {
+      busy.value = false;
     }
   }
 }
@@ -335,6 +401,7 @@ async function submit() {
         result.value,
         reason.value,
         queueCancelledAndNotPrinted.value,
+        confirmedCopies.value,
       );
     dialog.value = "";
     toast("操作已确认");
@@ -347,20 +414,21 @@ async function submit() {
 }
 </script>
 <template>
-  <AppShell title="打印中心" back :back-handler="back"
+  <AppShell :title="openedJob?'打印任务详情':'打印中心'" back :back-handler="back"
     ><template #right
-      ><button v-if="session.worker" class="link" @click="go('printers')">
+      ><button v-if="session.printTypes.length" class="link" @click="go('printers')">
         工厂打印状态
       </button></template
-    ><view v-if="recordId" class="print-scope"
+    ><view v-if="!openedJob && !loading && !error" class="panel"><view class="section-heading"><text class="section-title">打印任务</text></view><view class="report-metrics print-metrics"><view><text>任务总数</text><strong>{{total}}</strong></view><view><text>等待处理</text><strong>{{waiting}}</strong></view><view><text>异常 / 待核验</text><strong>{{attention}}</strong></view></view></view>
+    <view v-if="recordId && !openedJob" class="print-scope"
       ><view
         ><text class="print-scope-label">查看范围</text
         ><view class="print-scope-title">当前批次</view></view
       ><button class="link" @click="viewAllTasks">查看全部任务</button></view
-    ><view class="print-list-heading"
+    ><view v-if="!openedJob" class="print-list-heading"
       ><view class="print-list-context"
         ><view class="row-start"
-          ><text class="print-list-title">打印任务</text
+          ><text class="print-list-title">任务列表</text
           ><text v-if="!loading && !error" class="print-total"
             >{{ total }} 个</text
           ></view
@@ -375,23 +443,27 @@ async function submit() {
         {{ filtersOpen ? "收起筛选" : "筛选"
         }}{{ filterCount ? ` (${filterCount})` : "" }}
       </button></view
-    ><view v-if="filtersOpen" id="print-filters" class="panel print-filters"
+    ><view v-if="filtersOpen && !openedJob" id="print-filters" class="panel print-filters"
       ><view class="row print-filter-heading"
-        ><text>任务筛选</text
+        ><view class="help-heading">
+          <text>任务筛选</text>
+          <HelpButton title="任务筛选说明" content="按打印任务创建日期筛选，与入库业务日期独立。" />
+        </view
         ><button class="link" @click="resetFilters">重置条件</button></view
       ><picker
+        aria-label="打印库类"
         :range="options"
         range-key="name"
         :value="options.findIndex((o) => o.code === kind)"
         @change="
-          kind = options[Number($event.detail.value)].code as Warehouse | '';
+          kind = options[Number($event.detail.value)].code as Warehouse | ''; deviceId = ''; warehouseId = '';
           refresh();
         "
         ><view class="input-box picker-value"
           ><text class="picker-label">{{ options.find((o) => o.code === kind)?.name }}</text
           ><AppArrow /></view
         ></picker
-      ><view class="chip-row"
+      ><picker :range="['全部实体仓', ...locations.map(w => w.warehouseName)]" @change="warehouseId=locations[Number($event.detail.value)-1]?.id || ''; refresh()"><view class="input-box">{{ locations.find(w => w.id===warehouseId)?.warehouseName || '全部实体仓' }}</view></picker><DeviceFilter v-model="deviceId" :warehouse="kind" @change="refresh" /><view class="chip-row"
         ><button
           v-for="[s, label] in filters"
           :key="s"
@@ -408,18 +480,20 @@ async function submit() {
         v-model:period="period"
         v-model:date="date"
         all-label="全部任务创建日期"
-        @change="refresh"
+        @change="from='';to='';refresh()"
       />
-      <view class="subtext center" style="margin: 10px 0 16px"
-        >按打印任务创建日期筛选，与入库业务日期独立。</view
-      ></view
+      <view class="date-pair"><picker mode="date" :end="to||undefined" @change="from=$event.detail.value;refresh()"><view class="input-box">{{from||'创建日期起'}}</view></picker><picker mode="date" :start="from||undefined" @change="to=$event.detail.value;refresh()"><view class="input-box">{{to||'创建日期止'}}</view></picker></view>
+      </view
     >
     <AsyncState :loading="loading" :error="error" @retry="refresh"
       ><view v-if="!jobs.length" class="print-empty" role="status"
         ><view class="print-empty-icon" aria-hidden="true"
           ><AppIcon name="print" :size="42" color="#65c7df" /></view
-        ><view class="print-empty-title">{{ emptyTitle }}</view
-        ><view class="print-empty-description">{{ emptyDescription }}</view
+        ><view class="help-heading">
+          <text class="print-empty-title">{{ emptyTitle }}</text>
+          <HelpButton v-if="!filterCount" title="打印任务说明" :content="emptyDescription" />
+        </view
+        ><view v-if="filterCount" class="print-empty-description">{{ emptyDescription }}</view
         ><button class="primary print-empty-action" @click="startPrint">
           {{
             filterCount
@@ -429,11 +503,14 @@ async function submit() {
                 : "选择入库批次"
           }}
         </button></view
-      ><view v-for="job in jobs" :key="job.id" class="panel"
+      ><view v-if="!openedJob && jobs.length" class="report-list"><ReportRow v-for="job in jobs" :key="job.id" icon="print" :warm="attentionStates.includes(job.status) || printNeedsAttention(job)"
+         :title="job.recordNo" :description="[place(job)?.warehouseName || warehouse(job.warehouseType).name, job.jobKind==='REPRINT'?'补打':'首印',originLabel(job.materialOrigin),job.productionDeviceName,printCreatedAt(job)].filter(Boolean).join(' · ')" :status="printStatusText(job)" @select="opened=job.id"/></view>
+      <view v-for="job in openedJob ? [openedJob] : []" :key="job.id" class="panel"
         ><view class="row"
-          ><text class="record-title"
-            >{{ warehouse(job.warehouseType).name }} · {{ job.recordNo }}</text
-          ><text
+          ><view class="help-heading">
+            <text class="record-title safe-word">{{ warehouse(job.warehouseType).name }} · {{ job.recordNo }}</text>
+            <PrintHelp v-if="hasPrintHelp(job)" :job="job" />
+          </view><text
             class="tag"
             :class="{
               amber: ['UNKNOWN', 'SENDING', 'SUBMITTED'].includes(job.status) || printNeedsAttention(job),
@@ -447,7 +524,9 @@ async function submit() {
           {{ job.copies }} 份{{
             job.labelRevision ? " · 标签版本" + job.labelRevision : ""
           }}</view
-        ><view class="record-meta safe-word"
+        ><view class="record-meta">任务号　{{job.id}}</view>
+        <view v-if="job.materialOrigin" class="record-meta">物料来源　{{ originLabel(job.materialOrigin) }}</view>
+        <view v-if="job.productionDeviceId" class="record-meta">生产设备　{{ job.productionDeviceName || job.productionDeviceId }}</view><view class="record-meta">实体仓　{{place(job)?.warehouseName||warehouse(job.warehouseType).name}}</view><view class="record-meta safe-word"
           >目标打印机：{{
             job.printerName ||
             (job.printerId ? "打印机 " + job.printerId : "未提供")
@@ -457,12 +536,15 @@ async function submit() {
         ><view v-if="job.lastError" class="notice amber">{{
           job.lastError
         }}</view
-        ><view v-if="job.status === 'SUBMITTED' || isWindowsQueueAccepted(job)" class="subtext">{{
+        ><view v-if="job.protocol === 'GPRINTER_TSPL' || job.monitorTspl" class="record-meta">
+          {{ job.monitorTspl ? '佳博监测' : '佳博直连' }} · 当前设备状态 {{ gpHardwareText(job.hardwareState) }}</view
+        ><view v-if="gpCopyProgress(job)" class="record-meta">{{ gpCopyProgress(job) }}</view
+        ><view v-if="!hasPrintHelp(job) && (job.protocol === 'GPRINTER_TSPL' || job.monitorTspl || job.status === 'SUBMITTED')" class="subtext">{{
           printSubmissionText(job)
         }}</view
-        ><view v-if="printQueueObservationText(job)" class="notice" :class="{ amber: printNeedsAttention(job) }"
+        ><view v-if="printQueueObservationText(job)" class="notice" :class="printQueueNoticeClass(job)"
           >队列跟踪：{{ printQueueObservationText(job) }}</view
-        ><view v-if="job.status === 'SENDING'" class="subtext"
+        ><view v-if="job.status === 'SENDING' && job.protocol !== 'GPRINTER_TSPL'" class="subtext"
           >任务可能已经发送；断线后应核验结果。</view
         ><view v-if="job.status === 'COMPLETED'" class="subtext"
           >完成依据：{{
@@ -477,47 +559,49 @@ async function submit() {
             查看批次</button
           ><button
             v-if="
-              ['WAITING_LABEL', 'QUEUED', 'WAITING_PRINTER', 'FAILED'].includes(
+              canManageJob(job) && ['WAITING_LABEL', 'QUEUED', 'WAITING_PRINTER', 'FAILED'].includes(
                 job.status,
               )
             "
             class="secondary"
-            :disabled="busy"
+            :disabled="busy || mandatoryUpdate"
             @click="act(job, 'cancel')"
           >
             取消任务</button
           ><button
-            v-if="job.status === 'FAILED' && job.executionMode === 'PC_AGENT'"
+            v-if="canManageJob(job) && job.status === 'FAILED' && job.executionMode === 'PC_AGENT'"
             class="primary"
-            :disabled="busy"
+            :disabled="busy || mandatoryUpdate"
             @click="act(job, 'retry')"
           >
             重试原任务</button
           ><button
             v-if="
-              session.manager && ['UNKNOWN', 'SUBMITTED'].includes(job.status)
+              canManageJob(job) && canVerifyJob(job)
             "
             class="primary"
+            :disabled="mandatoryUpdate"
             @click="open(job, 'verify')"
           >
             核验纸张结果</button
           ><button
             v-if="
-              session.can('inout:print:reprint') &&
-              job.executionMode === 'PC_AGENT' &&
+              canManageJob(job) && session.can('inout:print:reprint') &&
+              job.executionMode === 'PC_AGENT' && job.jobKind !== 'TEST' && !gpCopyBlocked(job) &&
               (job.status === 'COMPLETED' ||
                 job.status === 'CANCELLED' ||
                 (job.status === 'UNKNOWN' &&
                   job.verificationResult === 'NOT_PRINTED'))
             "
             class="secondary"
+            :disabled="mandatoryUpdate"
             @click="open(job, 'reprint')"
           >
             明确补打
           </button></view
         ></view
       ><button
-        v-if="jobs.length < total"
+        v-if="!openedJob && jobs.length < total"
         class="load-more"
         :disabled="busy"
         @click="more"
@@ -528,10 +612,11 @@ async function submit() {
       actionError
     }}</view
     ><view v-if="dialog" class="modal-mask"
-      ><view class="modal"
+      ><scroll-view scroll-y class="modal" style="max-height: 85vh"
         ><view class="modal-title">{{
           dialog === "verify" ? "核验实际出纸结果" : "明确创建补打任务"
         }}</view
+        ><view v-if="selected && gpCopyProgress(selected)" class="subtext">{{ gpCopyProgress(selected) }}</view
         ><template v-if="dialog === 'verify'"
           ><view class="subtext"
             >请结合现场纸张、打印机任务记录和扫码结果选择。</view
@@ -541,12 +626,21 @@ async function submit() {
               :key="value"
               class="chip"
               :class="{ active: result === value }"
-              @click="result = value"
+              @click="result = value; queueCancelledAndNotPrinted = false"
             >
               {{ label }}
             </button></view
-          ><view
-            v-if="selected && canConfirmPcNotPrinted(selected)"
+          ><view v-if="gpMultiCopy && result === 'NOT_PRINTED'" class="field">
+            <text class="field-label">现场已出纸合计（含设备已确认份数）</text>
+            <view class="chip-row">
+              <button v-for="count in confirmedCopyChoices" :key="count" class="chip" :class="{active: confirmedCopies === count}"
+                @click="confirmedCopies = count; queueCancelledAndNotPrinted = false">{{ count }} 份</button>
+            </view>
+            <view v-if="selected" class="subtext">本任务 {{ selected.copies }} 份，缺印 {{ selected.copies - confirmedCopies }} 份</view>
+          </view><view v-if="selected?.protocol === 'GPRINTER_TSPL'" class="notice amber">
+            请逐张核对。设备仍可能续印或无法确定出纸份数时，请选择“仍不明确”。
+          </view><view
+            v-else-if="selected && canConfirmPcNotPrinted(selected)"
             class="notice amber"
           >
             确认未出纸前，请在工厂电脑的Windows打印队列中取消本标签所有待打印任务，确认任务已移除，再现场核对纸张。仍在队列中或结果不明确时，请选择“仍不明确”。核验不会自动补打。 </view
@@ -567,7 +661,7 @@ async function submit() {
             @click="queueCancelledAndNotPrinted = !queueCancelledAndNotPrinted"
           >
             {{ queueCancelledAndNotPrinted ? "☑" : "☐" }}
-            已取消Windows队列任务并确认未出纸
+            {{ selected.protocol === 'GPRINTER_TSPL' ? '已确认设备不会续印，剩余份数未出纸' : '已取消Windows队列任务并确认未出纸' }}
           </button></template
         ><template v-else
           ><view class="notice amber"
@@ -607,20 +701,20 @@ async function submit() {
             result === 'NOT_PRINTED'
           "
           class="subtext"
-          >核验依据请填写队列任务取消情况、现场纸张核查结果及核对人。确认后如需打印，请另外选择明确补打。</view
+          >核验依据请填写原任务停止情况、现场纸张核查结果及核对人。确认后如需打印，请另外选择明确补打。</view
         ><view v-if="actionError" class="error-text">{{ actionError }}</view
         ><view class="button-row"
           ><button class="secondary" :disabled="busy" @click="closeDialog">
             取消</button
           ><button
             class="primary"
-            :disabled="busy"
+            :disabled="busy || (dialog === 'verify' && result === 'NOT_PRINTED' && !!selected && canConfirmPcNotPrinted(selected) && !queueCancelledAndNotPrinted)"
             :loading="busy"
             @click="submit"
           >
             确认{{ dialog === "verify" ? "核验" : "补打" }}
           </button></view
-        ></view
+        ></scroll-view
       ></view
     ><view v-if="historyOpen" class="modal-mask"
       ><scroll-view
@@ -635,7 +729,7 @@ async function submit() {
               >标签版次：{{ historyJob.labelRevision ?? "未提供" }} ·
               {{ historyJob.copies }} 份</view
             ><view class="subtext safe-word"
-              >目标打印机：{{
+              >{{ [originLabel(historyJob.materialOrigin), historyJob.productionDeviceName, "目标打印机"].filter(Boolean).join(" · ") }}：{{
                 historyJob.printerName ||
                 (historyJob.printerId
                   ? "打印机 " + historyJob.printerId
@@ -647,8 +741,8 @@ async function submit() {
             ><view class="notice"
               >当前状态：{{
                 printStatusText(historyJob)
-              }}。{{ isWindowsQueueAccepted(historyJob) ? printSubmissionText(historyJob) : '远端接受只表示已提交，纸张完成仍以可靠协议或人工核验依据为准。' }}</view
-            ><view v-if="printQueueObservationText(historyJob)" class="notice" :class="{ amber: printNeedsAttention(historyJob) }"
+              }}。{{ historyJob.protocol === 'GPRINTER_TSPL' || isWindowsQueueAccepted(historyJob) ? printSubmissionText(historyJob) : '远端接受只表示已提交，纸张完成仍以可靠协议或人工核验依据为准。' }}</view
+            ><view v-if="printQueueObservationText(historyJob)" class="notice" :class="printQueueNoticeClass(historyJob)"
               >队列跟踪：{{ printQueueObservationText(historyJob) }}</view
             ><view
               v-for="attempt in historyJob.attempts"
@@ -657,8 +751,11 @@ async function submit() {
               ><view class="row"
                 ><text>第 {{ attempt.attemptNo }} 次执行</text
                 ><text class="tag">{{
-                  historyJob.executionMode === 'PC_AGENT' && attempt.status === 'SUBMITTED' ? '已提交打印' : printStatusLabels[attempt.status] || attempt.status
+                  attempt.remoteStatus?.deliveryKind === 'GPRINTER_TSPL' && attempt.remoteStatus.physicalCompletionConfirmed ? '已收到打印机回执' :
+                    historyJob.executionMode === 'PC_AGENT' && attempt.status === 'SUBMITTED' ? '已提交打印' : printStatusLabels[attempt.status] || attempt.status
                 }}</text></view
+              ><view v-if="attempt.remoteStatus?.deliveryKind === 'GPRINTER_TSPL' && attempt.remoteStatus.confirmedCopies != null" class="subtext">
+                已确认 {{ attempt.remoteStatus.confirmedCopies }} / {{ historyJob.copies }} 份</view
               ><view class="subtext">{{
                 phases[attempt.sendPhase] || attempt.sendPhase
               }}</view
@@ -740,6 +837,9 @@ async function submit() {
   >
 </template>
 <style scoped lang="scss">
+@import '../../styles/report.scss';
+.print-metrics { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.report-list :deep(.number) { max-width: 42%; overflow-wrap: anywhere; }
 .print-scope {
   display: flex;
   align-items: center;

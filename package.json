@@ -1,6 +1,6 @@
 {
   "name": "deqin-inout-app",
-  "version": "0.1.25",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -15,6 +15,7 @@
     "verify:app:dev": "node tools/verify-app-build.cjs --development",
     "prepare:internal-usb": "node tools/internal-usb-profile.cjs",
     "check:production": "node tools/production-build.cjs --check",
+    "pack:apk": "node tools/pack-apk.cjs",
     "build:app:usb": "node tools/internal-usb-build.cjs app",
     "build:h5:usb": "node tools/internal-usb-build.cjs h5"
   },
@@ -39,6 +40,7 @@
     "@types/crypto-js": "4.2.2",
     "@types/node": "20.19.9",
     "@vue/tsconfig": "0.5.1",
+    "adm-zip": "0.5.16",
     "sass": "1.77.8",
     "tsx": "4.20.5",
     "typescript": "5.4.5",

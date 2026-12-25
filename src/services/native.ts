@@ -5,28 +5,15 @@ import {
   stopHost,
   getHostStatus,
   clearHostCredentials,
-  probePrinter,
-  testPrinter,
-  getPrinterTest,
   requestHostPermissions,
   getSessionToken,
   setSessionToken,
   clearSessionToken,
-  startPrinterDiscovery,
-  startUsbPrinterDiscovery,
-  getPrinterDiscovery,
-  cancelPrinterDiscovery,
-  probeDiscoveredPrinter,
-  printDeviceLabel,
-  getPrintDeviceId,
-  startDevicePrinting,
   stopDevicePrinting,
-  openExternalMirror,
 } from "@/uni_modules/deqin-host";
 // #endif
 import { endpoint } from "./http";
 import { deployment } from "./deployment";
-import type { PrinterDiscoverySnapshot, DiscoveredPrinterProbe } from "../domain/printer-setup";
 import {
   createSessionTokenStore,
   createKeychainSessionPort,
@@ -34,22 +21,6 @@ import {
   uniSessionStorage,
   sessionToken,
 } from "./session-token";
-
-export function supportsExternalMirror(): boolean {
-  // #ifdef APP-PLUS
-  return uni.getSystemInfoSync().platform === "android";
-  // #endif
-  // #ifndef APP-PLUS
-  return false;
-  // #endif
-}
-
-export async function openExternalMirrorSettings(): Promise<void> {
-  // #ifdef APP-PLUS
-  if (supportsExternalMirror() && await openExternalMirror()) return;
-  // #endif
-  throw new Error("请在 Android APP 前台打开外接屏镜像");
-}
 
 export function initializeSessionStorage() {
   // #ifdef APP-PLUS
@@ -124,39 +95,15 @@ function unsupported(): HostStatus {
     supported: false,
     running: false,
     reason:
-      "当前平台不支持持续采集和网络打印执行，请在已安装原生模块的Android固定主机上操作。",
+      "当前平台不支持持续采集，请在已安装原生模块的Android固定主机上操作。",
   };
 }
-export const devicePrinting = {
-  identity():string|undefined {
-    // #ifdef APP-PLUS
-    if(uni.getSystemInfoSync().platform==="android")return getPrintDeviceId();
-    // #endif
-    return undefined;
-  },
-  async print(data:Record<string,unknown>):Promise<import("../domain/device-print").DevicePrintResult> {
-    // #ifdef APP-PLUS
-    if(uni.getSystemInfoSync().platform!=="android")throw new Error("请在Android APP中打印标签");
-    return JSON.parse(await printDeviceLabel(endpoint(),deployment().clientId,JSON.stringify(data)));
-    // #endif
-    // #ifndef APP-PLUS
-    throw new Error("请在Android APP中使用本设备默认打印机，网页仅查看打印记录");
-    // #endif
-  },
-  async start(data:Record<string,unknown>) {
-    // #ifdef APP-PLUS
-    if(uni.getSystemInfoSync().platform!=="android")return;
-    const permission=JSON.parse(await requestHostPermissions());
-    if(!permission.granted)throw new Error("请允许后台打印通知，以便本设备持续打印机器入库标签");
-    return JSON.parse(startDevicePrinting(endpoint(),deployment().clientId,JSON.stringify(data)));
-    // #endif
-  },
-  stop() {
-    // #ifdef APP-PLUS
-    return JSON.parse(stopDevicePrinting());
-    // #endif
-  },
-};
+/** Stop any worker left by a previous installation without clearing its evidence. */
+export function stopLegacyPrinting() {
+  // #ifdef APP-PLUS
+  return JSON.parse(stopDevicePrinting());
+  // #endif
+}
 function nativeReason(reason?: string) {
   if (!reason) return undefined;
   return (
@@ -247,81 +194,6 @@ export const nativeHost = {
   clear() {
     // #ifdef APP-PLUS
     clearHostCredentials();
-    // #endif
-  },
-  async probe(
-    endpointUri: string,
-    width: number,
-    height: number,
-  ): Promise<Record<string, unknown>> {
-    // #ifdef APP-PLUS
-    return JSON.parse(await probePrinter(endpointUri, width, height));
-    // #endif
-    // #ifndef APP-PLUS
-    throw new Error(unsupported().reason);
-    // #endif
-  },
-  async test(data: Record<string, unknown>): Promise<Record<string, unknown>> {
-    // #ifdef APP-PLUS
-    return JSON.parse(await testPrinter(JSON.stringify(data)));
-    // #endif
-    // #ifndef APP-PLUS
-    throw new Error(unsupported().reason);
-    // #endif
-  },
-  async testStatus(key: string): Promise<Record<string, unknown> | null> {
-    // #ifdef APP-PLUS
-    return JSON.parse(await getPrinterTest(key));
-    // #endif
-    // #ifndef APP-PLUS
-    throw new Error(unsupported().reason);
-    // #endif
-  },
-};
-
-const discoveryUnsupported = (): PrinterDiscoverySnapshot => ({
-  supported: false, state: "UNSUPPORTED", candidates: [], warnings: [],
-  message: "自动搜索和标签打印仅支持已安装原生模块的Android终端；网页版可查看各仓库现有配置。",
-});
-export const printerDiscovery = {
-  startUsb(): PrinterDiscoverySnapshot {
-    // #ifdef APP-PLUS
-    if (uni.getSystemInfoSync().platform !== "android") return discoveryUnsupported();
-    return JSON.parse(startUsbPrinterDiscovery());
-    // #endif
-    // #ifndef APP-PLUS
-    return discoveryUnsupported();
-    // #endif
-  },
-  start(timeoutMs = 12000): PrinterDiscoverySnapshot {
-    // #ifdef APP-PLUS
-    if (uni.getSystemInfoSync().platform !== "android") return discoveryUnsupported();
-    return JSON.parse(startPrinterDiscovery(timeoutMs));
-    // #endif
-    // #ifndef APP-PLUS
-    return discoveryUnsupported();
-    // #endif
-  },
-  snapshot(scanId: string): PrinterDiscoverySnapshot {
-    // #ifdef APP-PLUS
-    if (uni.getSystemInfoSync().platform !== "android") return discoveryUnsupported();
-    return JSON.parse(getPrinterDiscovery(scanId));
-    // #endif
-    // #ifndef APP-PLUS
-    return discoveryUnsupported();
-    // #endif
-  },
-  cancel(scanId: string): void {
-    // #ifdef APP-PLUS
-    cancelPrinterDiscovery(scanId);
-    // #endif
-  },
-  async probe(scanId: string, candidateId: string, width: number, height: number): Promise<DiscoveredPrinterProbe> {
-    // #ifdef APP-PLUS
-    return JSON.parse(await probeDiscoveredPrinter(scanId, candidateId, width, height));
-    // #endif
-    // #ifndef APP-PLUS
-    throw new Error(discoveryUnsupported().message);
     // #endif
   },
 };

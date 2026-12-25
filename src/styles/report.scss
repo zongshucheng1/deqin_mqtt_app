@@ -1,0 +1,103 @@
+.report-toolbar {
+  min-height: 34px;
+  margin-bottom: 6px;
+}
+.report-list {
+  overflow: hidden;
+  margin: 8px 0 15px;
+  border: 1px solid #1a465b;
+  border-radius: 12px;
+  background: #0a2433;
+}
+.segments {
+  display: flex;
+  gap: 4px;
+  margin: 9px 0;
+  padding: 4px;
+  border-radius: 10px;
+  background: #071d29;
+  border: 1px solid #184052;
+}
+.segments button {
+  flex: 1;
+  padding: 6px 2px;
+  margin: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #a2bfcf;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.segments button.active {
+  color: #88edee;
+  border-color: #226174;
+  background: #103746;
+}
+.report-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.report-metrics > view {
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: #0c2b3b;
+}
+.report-metrics text,
+.report-metrics strong {
+  display: block;
+}
+.report-metrics text,
+.reading > text {
+  color: #96b5c4;
+  font-size: 12px;
+}
+.report-metrics strong {
+  margin-top: 3px;
+  color: #e9f6fb;
+  font-size: 17px;
+}
+.reading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border: 0;
+  border-bottom: 1px solid #193e4f;
+  width: 100%;
+  background: none;
+  text-align: left;
+}
+.reading b {
+  color: #d3e9f1;
+  font-size: 12px;
+  font-weight: 550;
+  text-align: right;
+}
+.empty-row,
+.note {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: #92b1c1;
+}
+.date-pair {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.date-pair picker {
+  flex: 1;
+}
+.disclosure {
+  text-align: left;
+  background: transparent;
+  color: #c3e9f1;
+  font-size: 13px;
+  padding: 0;
+  margin: 0;
+}
+.panel .section-heading {
+  margin: 0 0 10px;
+}

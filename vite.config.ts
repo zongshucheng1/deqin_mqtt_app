@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveDeployment } from "./src/domain/deployment";
 import { parseInternalUsbSelector, assertSelectorMatches } from "./tools/deployment-selector";
-import { parseLocalServiceSelector, assertLocalServiceSelectorMatches } from "./tools/local-service-selector";
+import { createRequire } from "node:module";
 import uniImport from "@dcloudio/vite-plugin-uni";
 const uni =
   typeof uniImport === "function"
@@ -13,11 +13,10 @@ const uni =
 export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, process.cwd(), "");
   let deploymentMode = mode;
-  let localService = false;
   if (env.DEQIN_BUILD_PROFILE) {
     const selectorPath = path.resolve(".env.production.local");
     if (
-      !["internal-usb", "local-service"].includes(env.DEQIN_BUILD_PROFILE) ||
+      env.DEQIN_BUILD_PROFILE !== "internal-usb" ||
       !fs.existsSync(selectorPath)
     )
       throw new Error(
@@ -25,25 +24,16 @@ export default defineConfig(({ mode, command }) => {
       );
     const development = loadEnv("development", process.cwd(), "");
     const selectorText = fs.readFileSync(selectorPath, "utf8");
-    if (env.DEQIN_BUILD_PROFILE === "local-service") {
-      if (mode !== "production" || !fs.existsSync(path.resolve(".env.development")))
-        throw new Error("本地服务打包须使用当前构建目录的 .env.development 和 production selector");
-      const selected = parseLocalServiceSelector(selectorText);
-      assertLocalServiceSelectorMatches(selected, env, development);
-      localService = true;
-    } else {
-      const selected = parseInternalUsbSelector(selectorText);
-      assertSelectorMatches(selected, env, development);
-      if (env.VITE_API_BASE_URL !== "http://127.0.0.1:8080")
-        throw new Error("内部 USB 构建仅限精确本机回环地址");
-    }
+    const selected = parseInternalUsbSelector(selectorText);
+    assertSelectorMatches(selected, env, development);
+    if (env.VITE_API_BASE_URL !== "http://127.0.0.1:8080")
+      throw new Error("内部 USB 构建仅限精确本机回环地址");
     deploymentMode = "development";
   }
   const deployment = resolveDeployment(
     env,
     deploymentMode,
     process.env.UNI_PLATFORM || "h5",
-    { localService },
   );
   const publicKey = deployment.rsaPublicKey.includes("BEGIN PUBLIC KEY")
     ? deployment.rsaPublicKey
@@ -56,10 +46,28 @@ export default defineConfig(({ mode, command }) => {
       "APP 部署配置检查失败：VITE_AUTH_RSA_PUBLIC_KEY 必须是有效的平台 RSA 公钥",
     );
   }
+  const { updateConfig, publicKeyFingerprint } = createRequire(import.meta.url)(
+    path.resolve("tools/release-type.cjs"),
+  ) as typeof import("./tools/release-type.cjs");
+  // HBuilderX 不继承 Start.cmd 的进程环境。仅本机 APP 生产构建可从指定文件加载同一份公钥。
+  const keyFile = env.DEQIN_APP_UPDATE_PUBLIC_KEY_FILE;
+  if (keyFile && deployment.profile === "production" &&
+      ["app", "app-plus"].includes(process.env.UNI_PLATFORM || "") &&
+      !env.DEQIN_RELEASE_SOURCE_REF && !env.VITE_APP_UPDATE_PUBLIC_KEY) {
+    const pem = fs.readFileSync(path.resolve(keyFile), "utf8").trim();
+    if (!pem) throw new Error("更新验签公钥文件为空，请检查 DEQIN_APP_UPDATE_PUBLIC_KEY_FILE");
+    env.VITE_APP_UPDATE_PUBLIC_KEY = pem;
+  }
+  const update = updateConfig(process.cwd(), env);
+  if (env.DEQIN_RELEASE_SOURCE_REF && (deploymentMode !== "production" || !update.publicKey))
+    throw new Error("发布构建要求正式环境和独立的更新验签公钥");
   return {
     // Only the explicitly selected public deployment object reaches the app.
     envPrefix: "DEQIN_DISABLED_AUTO_EXPOSURE_",
-    define: { __DEQIN_DEPLOYMENT__: JSON.stringify(deployment) },
+    define: {
+      __DEQIN_DEPLOYMENT__: JSON.stringify(deployment),
+      __DEQIN_UPDATE__: JSON.stringify(update),
+    },
     plugins: [
       uni(),
       {
@@ -93,9 +101,15 @@ export default defineConfig(({ mode, command }) => {
             JSON.stringify(
               {
                 builtAt: new Date().toISOString(),
+                sourceRef: env.DEQIN_RELEASE_SOURCE_REF || null,
+                updateBaseUrl: update.baseUrl,
+                updateKeySha256: update.publicKey ? publicKeyFingerprint(update.publicKey) : null,
+                runtimeTag: update.runtimeTag,
+                nativeFingerprint: update.nativeFingerprint,
+                node: process.version,
+                versionCode: Number(manifest.versionCode),
                 versionName: manifest.versionName,
                 profile: deployment.profile,
-                localService: deployment.localService === true,
                 apiBaseUrl: deployment.apiBaseUrl,
                 clientId: deployment.clientId,
                 tenantMode: deployment.tenantMode,
@@ -107,7 +121,8 @@ export default defineConfig(({ mode, command }) => {
                 entrySha256: createHash("sha256")
                   .update(fs.readFileSync(entry))
                   .digest("hex"),
-                releaseReady: deployment.profile === "production",
+                releaseReady: deployment.profile === "production" &&
+                  (platform === "h5" || (!!update.publicKey && !!env.DEQIN_RELEASE_SOURCE_REF)),
                 encryptedLoginRequired: true,
                 buildSelector: env.DEQIN_BUILD_PROFILE || null,
               },

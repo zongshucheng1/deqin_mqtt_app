@@ -53,6 +53,13 @@ function factoryInstant(value: number | string, timezone: unknown) {
     );
   return date;
 }
+export function businessInstant(date: string, time: string, timezone: unknown) {
+  const text = date + " " + time;
+  const pattern = time.length === 8 ? "YYYY-MM-DD HH:mm:ss" : "YYYY-MM-DD HH:mm";
+  const value = moment.tz(text, pattern, true, factoryTimeZone(timezone));
+  if (!value.isValid() || value.format(pattern) !== text) throw new Error("请选择有效的本厂业务日期和时间");
+  return value.valueOf();
+}
 export function chineseDate(value: string) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   return m ? `${m[1]}年${Number(m[2])}月${Number(m[3])}日` : value;
@@ -63,11 +70,11 @@ export function businessToday(
 ): string {
   return factoryInstant(now, timezone).format("YYYY-MM-DD");
 }
-export function timeText(ms?: number | string, timezone?: string) {
+export function timeText(ms?: number | string, timezone?: string, format: "YYYY/MM/DD HH:mm:ss" | "YYYY/MM/DD HH:mm" | "HH:mm" = "YYYY/MM/DD HH:mm:ss") {
   if (ms == null) return "未提供";
   if (timestamp(ms) == null) return "时间无效";
   try {
-    return factoryInstant(ms, timezone).format("YYYY/MM/DD HH:mm:ss");
+    return factoryInstant(ms, timezone).format(format);
   } catch (error) {
     if (error instanceof FactoryTimeError && error.code === "INVALID_TIMESTAMP")
       return "时间无效";

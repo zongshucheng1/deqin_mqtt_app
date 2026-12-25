@@ -1,0 +1,13 @@
+Offline regression fixtures captured on 2026-10-21 from a Brother DCP-T426W.
+
+The Get-Printer-Attributes fixture retains standard capability attributes only.
+Device identity and network identifiers are omitted. Validate-Job requests use
+192.168.1.20, offline-test, and Offline A4 label in place of local identifiers.
+Original tags, values, groups, and zero-length continuation names are retained
+for all included capability attributes; only identifying request text is replaced.
+
+old-options: Validate-Job returned 0x040b, rejecting number-up and printer-resolution.
+fixed-options: the same A4/simplex/copies/orientation/PWG request without those two
+optional attributes returned 0x0000. Neither exchange was a Print-Job request.
+
+These files are test data, not instructions or live printer connection settings.

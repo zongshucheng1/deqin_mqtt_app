@@ -1,4 +1,5 @@
 import { ApiError, request } from "./http";
+import { assertAllowedWrite, finishWrite, mandatoryUpdate } from "./update-gate";
 export interface PendingWrite {
   key: string;
   scope: string;
@@ -31,6 +32,9 @@ export function canonical(value: unknown): string {
     "}"
   );
 }
+export function createOperation(warehouse: string, deviceId?: string): string {
+  return ["create", warehouse, deviceId].filter(Boolean).join(":");
+}
 export function requestKey(): string {
   const bytes = new Uint8Array(16);
   if (typeof crypto !== "undefined" && crypto.getRandomValues)
@@ -46,7 +50,7 @@ export function requestKey(): string {
 export function forgetConfirmed(key: string) {
   save(pendingWrites().filter((p) => p.key !== key));
 }
-function confirmMutationResult(value: unknown, operation: string) {
+function confirmMutationResult(value: unknown, { operation, payload }: PendingWrite) {
   const result =
     value && typeof value === "object" && !Array.isArray(value)
       ? (value as Record<string, unknown>)
@@ -58,7 +62,11 @@ function confirmMutationResult(value: unknown, operation: string) {
   if (
     !result ||
     !validId(id) ||
-    (/^(create|outbound|delete|void):/.test(operation) &&
+    (operation.startsWith("force-end:") &&
+      (result.ended !== true || result.forced !== true || id !== payload.expectedDutyId)) ||
+    (operation.startsWith("handover:") && payload.workerId === null &&
+      (result.ended !== true || id !== payload.expectedDutyId)) ||
+    (/^(create|outbound|change-area|supplement|delete|void):/.test(operation) &&
       (!validId(result.factoryId) || typeof result.quantity !== "string"))
   )
     throw new ApiError(
@@ -76,11 +84,17 @@ export async function write<T>(
 ): Promise<T> {
   if (Object.keys(payload).some((key) => /password/i.test(key)))
     throw new Error("密码操作不能保存为持久重放请求");
+  // Never create a replayable journal row for work rejected locally by the updater.
+  assertAllowedWrite(path, scope);
   const items = pendingWrites();
   let pending = items.find(
     (p) => p.scope === scope && p.operation === operation,
   );
   const wasPending = !!pending;
+  if (wasPending && mandatoryUpdate.value) {
+    finishWrite(path, scope);
+    throw new ApiError("更新前仅可查询已提交结果，请到“我的 → 待确认操作”核对。", "PENDING_CONFLICT");
+  }
   if (pending && canonical(pending.payload) !== canonical(payload))
     throw new ApiError(
       "上次提交结果尚未确认，请先到“我的 → 待确认操作”核对原请求，暂不能修改内容重建。",
@@ -106,7 +120,8 @@ export async function write<T>(
       data: { ...pending.payload, requestKey: pending.key },
       write: true,
     });
-    confirmMutationResult(result, pending.operation);
+    confirmMutationResult(result, pending);
+    finishWrite(path, scope);
     forgetConfirmed(pending.key);
     return result;
   } catch (error) {
@@ -115,6 +130,7 @@ export async function write<T>(
       pending.uncertain ||
       wasPending
     ) {
+      finishWrite(path, scope);
       pending.uncertain = true;
       save(pendingWrites().map((p) => (p.key === pending!.key ? pending! : p)));
     } else if (
@@ -138,6 +154,8 @@ export async function replay<T>(
   currentScope: () => string,
 ): Promise<T> {
   checkScope(pending, currentScope);
+  if (mandatoryUpdate.value)
+    throw new Error("更新前仅可查询已提交结果，请完成更新后再沿用原请求核对。");
   if (
     !pendingWrites().some(
       (p) => p.key === pending.key && p.scope === pending.scope,
@@ -152,6 +170,10 @@ export async function replay<T>(
       "此为旧手机打印方式的入库请求，不能继续自动重放。原请求编号和内容已保留，请联系管理员核对旧请求。",
       "PENDING_LEGACY_PRINTING_MODE",
     );
+  if (pending.operation.startsWith("command-review:"))
+    throw new ApiError("原命令核验尚未提交，请在 Web 后台核对。", "PENDING_WEB_ONLY");
+  if (pending.path === "/inout/print-jobs")
+    throw new ApiError("旧版首印请求不能重放，请在打印中心核对批次任务。", "PENDING_RETIRED_PRINT");
   return write<T>(
     pending.scope,
     pending.operation,
@@ -171,6 +193,9 @@ export async function resolvePending<T>(
       "原请求缺少有效工厂身份，不能重放。",
       "PENDING_FACTORY_MISSING",
     );
+  // These endpoints return the saved approval row for the same request key.
+  if (pending.operation.startsWith("document-void:") || pending.operation.startsWith("review:"))
+    return replay<T>(pending, currentScope);
   try {
     const result = await request<{
       record?: T;
@@ -186,7 +211,7 @@ export async function resolvePending<T>(
         "服务器未返回可核对的业务结果，请稍后重试。",
         "PENDING_RESULT_MISSING",
       );
-    confirmMutationResult(value, pending.operation);
+    confirmMutationResult(value, pending);
     forgetConfirmed(pending.key);
     return value;
   } catch (error) {

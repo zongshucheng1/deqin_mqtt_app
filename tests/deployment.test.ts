@@ -15,77 +15,18 @@ import { publicKey, encryptionEnabled } from "../src/services/encryption";
 import { discoveredTenants } from "../src/domain/tenants";
 import { installTestDeployment } from "./helpers/deployment";
 import { parseInternalUsbSelector, assertSelectorMatches } from "../tools/deployment-selector";
-import { parseLocalServiceSelector, assertLocalServiceSelectorMatches } from "../tools/local-service-selector";
 const env = {
   VITE_API_BASE_URL: "https://api.example.invalid/business",
   VITE_AUTH_CLIENT_ID: "authorized-android",
   VITE_AUTH_RSA_PUBLIC_KEY: "synthetic-public-metadata",
   VITE_AUTH_TENANT_MODE: "discovery",
 };
-const localEnv = {
-  ...env, DEQIN_BUILD_PROFILE: "local-service", VITE_LOCAL_SERVICE: "true",
-  VITE_APP_PROFILE: "development", VITE_API_BASE_URL: "http://192.168.0.30:8080", VITE_AUTH_ENCRYPT: "true",
-};
-const localSelectorText = Object.entries(localEnv).map(([key, value]) => `${key}=${value}`).join("\n") + "\n";
-
-test("本地服务仅由已审核selector显式启用，不改变标准生产或开发边界", () => {
-  const config = resolveDeployment(localEnv, "development", "app", { localService: true });
-  assert.equal(config.localService, true);
-  assert.equal(config.profile, "development");
-  assert.equal(config.apiBaseUrl, "http://192.168.0.30:8080");
-  assert.equal(isAllowedApiBase(config), true);
-  assert.equal(resolveDeployment(env, "production", "app").localService, false);
-  for (const mode of ["production", "development"]) {
-    assert.throws(() => resolveDeployment(localEnv, mode, "app"), /selector/);
-    assert.throws(() => resolveDeployment({ ...env, VITE_API_BASE_URL: localEnv.VITE_API_BASE_URL }, mode, "app"), /HTTPS/);
-  }
-  assert.throws(() => resolveDeployment(localEnv, "production", "app", { localService: true }), /selector/);
-  for (const changed of [{ VITE_LOCAL_SERVICE: "false" }, { VITE_LOCAL_SERVICE: "1" }, { DEQIN_BUILD_PROFILE: "internal-usb" }])
-    assert.throws(() => resolveDeployment({ ...localEnv, ...changed }, "development", "app", { localService: true }), /selector/);
-});
-
-test("本地服务HTTP仅允许规范私有IPv4及有效端口，运行时与构建判定一致", () => {
-  const baseline = resolveDeployment(localEnv, "development", "app", { localService: true });
-  for (const apiBaseUrl of ["http://10.0.0.1", "http://172.16.0.1:1", "http://172.31.255.254:65535", "http://192.168.0.30:8080"]) {
-    assert.doesNotThrow(() => resolveDeployment({ ...localEnv, VITE_API_BASE_URL: apiBaseUrl }, "development", "app", { localService: true }));
-    assert.equal(isAllowedApiBase({ ...baseline, apiBaseUrl }), true);
-  }
-  for (const apiBaseUrl of ["http://172.15.0.1", "http://172.32.0.1", "http://8.8.8.8:8080",
-    "http://127.0.0.1:8080", "http://localhost:8080", "http://192.168.0.256:8080", "http://192.168.000.30:8080",
-    "http://0xc0a8001e:8080", "http://3232235550:8080", "http://[::1]:8080", "http://192.168.0.30:0",
-    "http://192.168.0.30:65536", "http://192.168.0.30:08080", "http://user@192.168.0.30:8080",
-    "http://192.168.0.30:8080?token=x", "http://192.168.0.30:8080#fragment", "http://192.168.0.30:8080/api",
-    "https://192.168.0.30:8080", "http://192.168.0.30\\@example.invalid"]) {
-    assert.throws(() => resolveDeployment({ ...localEnv, VITE_API_BASE_URL: apiBaseUrl }, "development", "app", { localService: true }), /私有 IPv4/);
-    assert.equal(isAllowedApiBase({ ...baseline, apiBaseUrl }), false, apiBaseUrl);
-  }
-  assert.equal(isAllowedApiBase({ ...baseline, profile: "production" }), false);
-  assert.equal(isAllowedApiBase({ ...baseline, localService: false }), false);
-});
-
-test("本地selector拒绝额外字段及降级，核对当前stage的两组env和磁盘审批值", () => {
-  const selected = parseLocalServiceSelector(localSelectorText);
-  assert.doesNotThrow(() => assertLocalServiceSelectorMatches(selected, localEnv, localEnv));
-  for (const changed of [localSelectorText + "VITE_LOCAL_SERVICE=true\n", localSelectorText + "PRIVATE_KEY=synthetic\n",
-    localSelectorText.replace("VITE_AUTH_ENCRYPT=true", "VITE_AUTH_ENCRYPT=false"),
-    localSelectorText.replace("192.168.0.30", "8.8.8.8"), localSelectorText.replace("=development", "=production"),
-    localSelectorText.replace("synthetic-public-metadata", "line1\nline2")])
-    assert.throws(() => parseLocalServiceSelector(changed), /selector/);
-  const changed = { ...localEnv, VITE_API_BASE_URL: "http://192.168.0.31:8080" };
-  assert.throws(() => assertLocalServiceSelectorMatches(selected, changed, changed), /VITE_API_BASE_URL/);
-  assert.throws(() => assertLocalServiceSelectorMatches(selected, localEnv, changed), /VITE_API_BASE_URL/);
-});
-
-test("仅本地服务部署扩展身份，标准部署六项值和会话身份保持不变", () => {
-  const standard = resolveDeployment(env, "production", "app");
-  const identity = JSON.stringify([standard.profile, standard.apiBaseUrl, standard.clientId,
-    standard.tenantMode, standard.tenantId, standard.rsaPublicKey]);
-  assert.equal(deploymentIdentity(standard), identity);
-  assert.equal(deploymentIdentity({ ...standard, localService: undefined }), identity);
-  assert.equal(deploymentIdentity({ ...standard, localService: false }), identity);
-  const local = resolveDeployment(localEnv, "development", "app", { localService: true });
-  assert.equal(JSON.parse(deploymentIdentity(local)).at(-1), "local-service");
-  assert.notEqual(deploymentIdentity(local), deploymentIdentity({ ...local, localService: false }));
+test("正式配置保留已发布版本的会话身份，地址变化后身份随之变化", () => {
+  const config = resolveDeployment(env, "production", "app");
+  const identity = JSON.stringify([config.profile, config.apiBaseUrl, config.clientId,
+    config.tenantMode, config.tenantId, config.rsaPublicKey]);
+  assert.equal(deploymentIdentity(config), identity);
+  assert.notEqual(deploymentIdentity({ ...config, apiBaseUrl: "http://192.168.0.30:8080" }), identity);
 });
 test("内部selector严格拒绝重复额外字段和未审核多行值", () => {
   const source = "DEQIN_BUILD_PROFILE=internal-usb\nVITE_APP_PROFILE=development\nVITE_API_BASE_URL=http://127.0.0.1:8080\nVITE_AUTH_CLIENT_ID=reviewed-android\nVITE_AUTH_RSA_PUBLIC_KEY=synthetic-public\nVITE_AUTH_TENANT_MODE=discovery\nVITE_AUTH_ENCRYPT=true\n";

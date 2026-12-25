@@ -59,13 +59,14 @@ input:focus-visible {
 .topbar {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 15px 20px;
+  gap: 8px;
+  min-height: 58px;
+  padding: 9px 15px 12px;
   /* #ifdef APP-PLUS */
-  padding-top: calc(15px + var(--status-bar-height, 0px));
+  padding-top: calc(9px + var(--status-bar-height, 0px));
   /* #endif */
   /* #ifndef APP-PLUS */
-  padding-top: calc(15px + env(safe-area-inset-top, 0px));
+  padding-top: calc(9px + env(safe-area-inset-top, 0px));
   /* #endif */
   background: $bg;
   position: sticky;
@@ -78,6 +79,52 @@ input:focus-visible {
   font-weight: 600;
   flex: 1;
   line-height: 1.4;
+}
+.finished-scan-screen {
+  font-family: "Noto Sans SC", "Microsoft YaHei", -apple-system, sans-serif;
+
+  .topbar {
+    gap: 12px;
+    min-height: 62px;
+    padding-bottom: 10px;
+
+    .topbar-icon {
+      flex: 0 0 32px;
+      width: 32px;
+      height: 32px;
+      border-radius: 7px;
+      overflow: hidden;
+    }
+
+    .topbar-heading {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .topbar-title,
+    .topbar-subtitle {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .topbar-title {
+      font-weight: 650;
+      line-height: 26px;
+    }
+
+    .topbar-subtitle {
+      margin: 2px 0 0;
+      color: #a0bacd;
+      font-size: 12px;
+      line-height: 16px;
+    }
+  }
+
+  > .content {
+    padding-top: 16px;
+  }
 }
 .back {
   display: flex;
@@ -116,7 +163,7 @@ input:focus-visible {
   flex-shrink: 0;
 }
 .content {
-  padding: 18px 20px 24px;
+  padding: 13px 16px 18px;
 }
 .row {
   display: flex;
@@ -378,6 +425,65 @@ input:focus-visible {
   flex: 1;
   height: 24px;
 }
+.finished-scan-panel {
+  padding: 16px;
+  border-color: #19445c;
+  border-radius: 16px;
+  background: #09283d;
+
+  .finished-scan-trigger,
+  .finished-scan-lookup {
+    width: 100%;
+    border-radius: 10px;
+    font-family: inherit;
+    font-size: 15px;
+    line-height: 24px;
+  }
+
+  .finished-scan-trigger {
+    min-height: 50px;
+    color: #042b3d;
+  }
+
+  .finished-scan-field {
+    margin-bottom: 14px;
+  }
+
+  .finished-scan-trigger + .finished-scan-field {
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid #1b4157;
+  }
+
+  .field-label {
+    color: #c4dfef;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+  }
+
+  .input-box {
+    min-height: 48px;
+    border-color: #28526a;
+    border-radius: 10px;
+    background: #071f31;
+  }
+
+  .finished-scan-textarea {
+    width: 100%;
+    min-width: 0;
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 22px;
+  }
+
+  .finished-scan-lookup[disabled] {
+    opacity: 1;
+    border-color: #21475d;
+    background: #102f43;
+    color: #8ba6b9;
+  }
+}
 .input-box.disabled {
   opacity: 0.7;
 }
@@ -420,6 +526,15 @@ input:focus-visible {
   margin-bottom: 20px;
   color: #ccf4ff;
 }
+.help-heading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+// 字段标题下方有选择器，留出问号按钮的完整点击范围。
+.field-label.help-heading {
+  min-height: 34px;
+}
 .bottom-nav {
   display: flex;
   position: fixed;
@@ -429,8 +544,8 @@ input:focus-visible {
   width: 100%;
   max-width: 900px;
   z-index: 10;
-  padding: 8px 8px 10px;
-  padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  padding: 5px 6px 7px;
+  padding-bottom: calc(7px + env(safe-area-inset-bottom, 0px));
   background: #03243af5;
   border-top: 1px solid #164b64;
   backdrop-filter: blur(10px);
@@ -444,7 +559,7 @@ input:focus-visible {
   gap: 3px;
   color: #81a4be;
   font-size: 10px;
-  min-height: 50px;
+  min-height: 40px;
   padding: 2px 0;
 }
 .nav-symbol {
@@ -845,7 +960,7 @@ input:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 28px;
+  min-height: 21px;
 }
 .nav-item.scan .nav-symbol {
   height: 31px;
@@ -898,6 +1013,9 @@ input:focus-visible {
   }
   .records-detail-pane .panel {
     padding: 15px;
+  }
+  .help-open .records-detail-pane {
+    z-index: 51;
   }
   .records-detail-pane .big-value {
     font-size: 31px;

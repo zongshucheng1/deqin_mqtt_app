@@ -1,3 +1,5 @@
+import { clearEntryDefaults } from "./entry-defaults";
+
 export interface SecureSessionPort {
   get(): string;
   set(token: string): void;
@@ -102,6 +104,12 @@ function active(): SecureSessionPort {
 }
 export const sessionToken: SecureSessionPort = {
   get: () => active().get(),
-  set: (token) => active().set(token),
-  clear: () => active().clear(),
+  set(token) {
+    active().set(token);
+    clearEntryDefaults();
+  },
+  clear() {
+    clearEntryDefaults();
+    active().clear();
+  },
 };

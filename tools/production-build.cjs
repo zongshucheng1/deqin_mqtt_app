@@ -29,7 +29,7 @@ if (!["app", "h5"].includes(process.argv[2])) {
 const result = spawnSync(
   process.execPath,
   [
-    path.join(root, "node_modules/@dcloudio/vite-plugin-uni/bin/uni.js"),
+    require.resolve("@dcloudio/vite-plugin-uni/bin/uni.js"),
     "build",
     ...(process.argv[2] === "app" ? ["-p", "app"] : []),
     "--mode",

@@ -4,17 +4,21 @@ import PrinterCheckBridge from 'com.deqin.inout.host.android.PrinterCheckBridge'
 import PrinterDiscoveryBridge from 'com.deqin.inout.host.android.PrinterDiscoveryBridge'
 import SessionBridge from 'com.deqin.inout.host.android.SessionBridge'
 import DevicePrintBridge from 'com.deqin.inout.host.android.DevicePrintBridge'
-import ExternalMirrorBridge from 'com.deqin.inout.host.android.ExternalMirrorBridge'
 import Build from 'android.os.Build'
+import UpdateBridge from 'com.deqin.inout.host.android.UpdateBridge'
 
-export function openExternalMirror(): Promise<boolean> {
-  return new Promise<boolean>((resolve, reject) => {
-    UTSAndroid.getDispatcher('main').async(function(_) {
-      const activity = UTSAndroid.getUniActivity()
-      if (activity == null) { resolve(false); return }
-      try { resolve(ExternalMirrorBridge.open(activity)) } catch (error) { reject(error) }
+export function appUpdate(command: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    UTSAndroid.getDispatcher('io').async(function(_) {
+      try { resolve(UpdateBridge.run(UTSAndroid.getAppContext()!, command)) }
+      catch (error) { reject(error) }
     }, null)
   })
+}
+export function appUpdateActivity(action: string, sha256: string): string {
+  const activity = UTSAndroid.getUniActivity()
+  if (activity == null) return 'FOREGROUND_REQUIRED'
+  return UpdateBridge.launch(activity, action, sha256)
 }
 
 // Synchronous on purpose: request headers must receive the current token before HTTP starts.

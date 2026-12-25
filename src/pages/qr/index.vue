@@ -1,73 +1,142 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref, onUnmounted } from "vue";
 import { onLoad } from "@dcloudio/uni-app";
 import AppShell from "../../components/AppShell.vue";
 import AsyncState from "../../components/AsyncState.vue";
 import { api } from "../../services/api";
+import { labelPreview, type LabelTemplate } from "../../services/label-preview";
+import { labelSummary } from "../../domain/print-display";
 import { usePage, go, errorText } from "../../composables/page";
-import type { RecordItem, Label } from "../../domain/types";
+import type { RecordItem } from "../../domain/types";
 import { warehouse } from "../../domain/warehouse";
-const id = ref(""),
+import { useSession } from "../../stores/session";
+const session = useSession(),
+  id = ref(""),
   record = ref<RecordItem>(),
-  label = ref<Label>(),
-  url = ref(""),
-  imageError = ref("");
-onLoad((q) => (id.value = String(q?.id || "")));
-const { loading, error, refresh } = usePage(async () => {
-  record.value = await api.record(id.value);
-  label.value = await api.latestLabel(id.value);
-  url.value = "";
-  if (label.value.status === "READY") await refreshAddress();
+  template = ref<LabelTemplate>("PC_80");
+const url = ref(""),
+  previewError = ref(""),
+  pending = ref(false);
+let generation = 0;
+const standardName = computed(() =>
+  record.value?.warehouseType === "RAW_WOOD" ? "A4 原木标签" : "标准纵版标签",
+);
+onLoad((q) => {
+  id.value = String(q?.id || "");
+  if (q?.template === "STANDARD") template.value = "STANDARD";
 });
-async function refreshAddress() {
-  if (!label.value) return;
-  imageError.value = "";
+onUnmounted(() => {
+  generation++;
+});
+async function preview(chosen: LabelTemplate) {
+  const batch = record.value;
+  if (!batch) return;
+  const scope = session.currentScope(),
+    ticket = ++generation;
+  template.value = chosen;
+  url.value = "";
+  previewError.value = "";
+  pending.value = true;
   try {
-    const file = await api.labelFile(label.value.id);
-    url.value = file.url;
+    const image = await labelPreview(batch.factoryId, batch.id, chosen);
+    if (ticket === generation && scope === session.currentScope())
+      url.value = image;
   } catch (e) {
-    imageError.value = errorText(e);
+    if (ticket === generation && scope === session.currentScope())
+      previewError.value = errorText(e);
+  } finally {
+    if (ticket === generation) pending.value = false;
   }
 }
+const { loading, error, refresh } = usePage(async () => {
+  generation++;
+  record.value = undefined;
+  url.value = "";
+  const scope = session.currentScope(),
+    batch = await api.record(id.value);
+  if (scope !== session.currentScope() || batch.factoryId !== session.factoryId)
+    throw new Error("当前工厂已更改，请重新读取");
+  if (
+    !session.printTypes.includes(batch.warehouseType) ||
+    !session.locations.some(
+      (w) => w.id === batch.warehouseId && w.actions?.includes("PRINT"),
+    )
+  )
+    throw new Error("当前岗位无权查看打印标签");
+  if (batch.voidFlag) throw new Error("该批次已作废");
+  record.value = batch;
+  await preview(template.value);
+});
 </script>
 <template>
-  <AppShell title="二维码凭证" back
-    ><AsyncState :loading="loading" :error="error" @retry="refresh"
-      ><template v-if="record && label"
-        ><view class="panel center"
-          ><view style="font-size: 18px; margin: 5px 0 8px">{{
-            warehouse(record.warehouseType).name
-          }}</view
-          ><view class="subtext"
-            >{{ record.recordNo }} · {{ record.quantity }}
-            {{ warehouse(record.warehouseType).unit }}</view
-          ><view class="gap" /><image
-            v-if="url"
+  <AppShell title="入库标签" back>
+    <AsyncState :loading="loading" :error="error" @retry="refresh">
+      <template v-if="record">
+        <view class="row report-toolbar"
+          ><text class="subtext"
+            >{{
+              record.warehouseName || warehouse(record.warehouseType).name
+            }}
+            · {{ record.recordNo }}</text
+          ></view
+        >
+        <view class="segments"
+          ><button
+            :class="{ active: template === 'PC_80' }"
+            @click="preview('PC_80')"
+          >
+            80 × 80 mm 热敏标签</button
+          ><button
+            :class="{ active: template === 'STANDARD' }"
+            @click="preview('STANDARD')"
+          >
+            {{ standardName }}
+          </button></view
+        >
+        <view class="panel center"
+          ><view v-if="pending" class="subtext">正在读取标签…</view
+          ><image
+            v-else-if="url"
+            class="label-image"
             :src="url"
             mode="widthFix"
-            class="label-image"
-            @error="imageError = '图片加载失败或地址已过期，请重新获取地址'"
-          /><view v-else class="empty">{{
-            label.status === "READY"
-              ? "正在获取服务器图片"
-              : "标签尚未就绪，请返回详情处理"
-          }}</view
-          ><view class="qr-content">{{ label.qrContent }}</view
-          ><view class="subtext" style="margin-top: 10px"
-            >{{ label.version ? "标签版本 " + label.version : "" }} ·
-            服务器MinIO文件</view
+            @error="previewError = '标签图像加载失败'"
+          />
+          <view v-if="previewError" class="error-box"
+            >{{ previewError
+            }}<button class="link" @click="preview(template)">
+              重试预览
+            </button></view
           ></view
-        ><view v-if="imageError" class="error-box"
-          >{{ imageError
-          }}<button class="link" @click="refreshAddress">
-            重新获取图片地址
+        >
+        <view class="panel"
+          ><view v-for="[label, value] in labelSummary(record)" :key="label" class="reading">
+            <text>{{ label }}</text><b class="safe-word">{{ value }}</b>
+          </view>
+          <view v-if="record.qrContent" class="qr-content">{{
+            record.qrContent
+          }}</view></view
+        >
+        <view class="button-row"
+          ><button class="secondary" @click="go('detail', 'id=' + record.id)">
+            查看入库批次</button
+          ><button
+            class="primary"
+            @click="go('print', 'recordId=' + record.id)"
+          >
+            查看打印任务
           </button></view
-        ><button class="primary" @click="go('detail', 'id=' + record.id)">
-          查看标签版本与后台打印</button
-        ><view class="notice"
-          >标签由后台分配到工厂电脑打印。首次打印在批次详情确认，已有任务的补打请到统一打印中心操作。二维码仅用于查找批次，出库仍需授权和二次核对。</view
-        ></template
-      ></AsyncState
-    ></AppShell
-  >
+        >
+      </template>
+    </AsyncState>
+  </AppShell>
 </template>
+<style scoped lang="scss">
+@import "../../styles/report.scss";
+.label-image {
+  width: 100%;
+  max-width: 460px;
+  display: block;
+  margin: auto;
+}
+</style>

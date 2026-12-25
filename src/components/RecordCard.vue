@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { RecordItem } from "../domain/types";
-import { warehouse, sourceLabels } from "../domain/warehouse";
+import { warehouse, sourceLabels, originLabel } from "../domain/warehouse";
 import { chineseDate, decimalText } from "../domain/format";
 const props = defineProps<{
   record: RecordItem;
@@ -27,8 +27,8 @@ function open(id: string) {
       ><text class="record-title"
         >{{ warehouse(record.warehouseType).name }} ·
         {{
-          record.detail.woodSpecification ||
-          record.detail.customerName ||
+          record.detail.woodSpeciesName ||
+          record.detail.boardAttribute ||
           record.detail.machineNumber ||
           record.recordNo
         }}</text
@@ -50,8 +50,12 @@ function open(id: string) {
       ><view class="record-meta"
         ><view class="safe-word">{{ record.recordNo }}</view
         ><view v-if="record.detail.lengthMm"
-          >{{ record.detail.lengthMm }} × {{ record.detail.widthMm }} ×
-          {{ record.detail.thicknessMm }} mm</view
+          >{{ [record.detail.lengthMm, record.detail.widthMm, record.detail.thicknessMm].filter(Boolean).join(" × ") }} mm</view
+        ><view v-if="record.warehouseType === 'RAW_WOOD'"
+          >{{ [record.detail.woodGrade, record.detail.dryness, record.detail.woodScalePct != null ? record.detail.woodScalePct + '%' : ''].filter(Boolean).join(' · ') }}</view
+        ><view v-if="record.detail.customerCode">客户代码 {{ record.detail.customerCode }}</view
+        ><view v-if="record.warehouseType === 'DRYING' && record.detail.densityRatio">密度比 {{ record.detail.densityRatio }}</view
+        ><view v-if="record.warehouseType === 'DRYING' && record.detail.outboundCustomerName">成交客户 {{ record.detail.outboundCustomerName }}</view
         ><view v-if="record.detail.supplierName"
           >{{ record.detail.supplierName }} ·
           {{ record.detail.vehiclePlateNo }}</view
@@ -69,7 +73,7 @@ function open(id: string) {
         }}</text></text
       ></view
     ><view class="record-foot"
-      ><text>{{ sourceLabels[record.quantitySource] }}</text
+      ><text>{{ [originLabel(record.detail.materialOrigin), sourceLabels[record.quantitySource]].filter(Boolean).join(" · ") }}</text
       ><text>{{ chineseDate(record.recordDate) }}</text></view
     >
   </button>

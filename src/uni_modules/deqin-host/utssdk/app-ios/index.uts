@@ -11,13 +11,11 @@ export function clearSessionToken(): string {
 }
 
 // iOS uses the server's PC print queue. Android host execution is unavailable here.
+export function appUpdate(command: string): Promise<string> { return Promise.resolve('{}') }
+export function appUpdateActivity(action: string, sha256: string): string { return 'UNSUPPORTED' }
 const hostStatus = '{"supported":false,"running":false,"started":false,"state":"UNSUPPORTED","reason":"当前平台不支持持续采集和网络打印执行，请在已安装原生模块的Android固定主机上操作。"}'
 const discoveryStatus = '{"supported":false,"state":"UNSUPPORTED","candidates":[],"warnings":[],"message":"当前设备不支持本机打印机搜索，请使用服务器配置的电脑打印机。"}'
 const printError = '当前设备不支持本机打印，请使用服务器配置的电脑打印机。'
-
-export function openExternalMirror(): Promise<boolean> {
-  return new Promise<boolean>((resolve, _) => { resolve(false) })
-}
 
 function unsupportedPrint(): Promise<string> {
   return new Promise<string>((resolve, reject) => {

@@ -8,6 +8,7 @@ let bootError = "";
 let revision = 0;
 export const deploymentRevision = () => revision;
 const addressKey = "dq.localServiceAddress.v1";
+const meizhiApiBaseUrl = "https://meizhi.deqin.info/prod-api";
 interface DeploymentPorts {
   get(key: string): unknown;
   set(key: string, value: string): void;
@@ -21,60 +22,62 @@ export function recordDeploymentStartupError(message: string) {
   bootError = message;
 }
 
-/** Display-only metadata. A missing deployment must not prevent showing its startup error. */
-export function localServiceInfo(): Readonly<{ apiBaseUrl: string; defaultApiBaseUrl: string }> | null {
-  if (typeof __DEQIN_DEPLOYMENT__ === "undefined") return null;
-  const buildConfig = __DEQIN_DEPLOYMENT__;
-  let config = buildConfig;
-  try { config = effectiveDeployment(config); } catch { /* Keep the startup error screen renderable. */ }
-  return config?.localService === true && typeof config.apiBaseUrl === "string"
-    ? { apiBaseUrl: config.apiBaseUrl, defaultApiBaseUrl: buildConfig.apiBaseUrl }
-    : null;
+function packageDeployment(): Readonly<DeploymentConfig> {
+  if (typeof __DEQIN_DEPLOYMENT__ === "undefined")
+    throw new Error("当前安装包部署信息不完整，请联系管理员获取正确版本");
+  const config = __DEQIN_DEPLOYMENT__;
+  if (!isAllowedApiBase(config) || !config.clientId || !config.rsaPublicKey)
+    throw new Error("当前安装包部署信息异常，请联系管理员获取正确版本");
+  return config;
 }
 
-function effectiveDeployment(config: Readonly<DeploymentConfig>): Readonly<DeploymentConfig> {
-  if (config.localService !== true || config.profile !== "development") return config;
-  const saved = typeof uni !== "undefined" ? uni.getStorageSync(addressKey) : undefined;
-  if (typeof saved !== "string" || !isPrivateLanHttpApi(saved)) return config;
-  return { ...config, apiBaseUrl: saved, h5Proxy: false };
+export function backendAddressInfo() {
+  return { apiBaseUrl: deployment().apiBaseUrl, defaultApiBaseUrl: packageDeployment().apiBaseUrl };
 }
 
-export function normalizeLocalServiceAddress(value: string): string {
+export function normalizeBackendAddress(value: string): string {
   let address = value.trim().replace(/\/+$/, "");
-  if (!address.includes("://")) address = "http://" + address;
+  if (address === packageDeployment().apiBaseUrl || address === deployment().apiBaseUrl || address === meizhiApiBaseUrl)
+    return address;
+  if (!address.includes("://")) {
+    if (!address.includes(":")) address += ":8080";
+    address = "http://" + address;
+  }
   if (!isPrivateLanHttpApi(address))
-    throw new Error("请输入有效的局域网 IP 和端口，例如 192.168.0.241:8080");
+    throw new Error("请输入已配置的生产服务地址，或局域网 IP 和端口，例如 192.168.0.241:8080");
   return address;
 }
 
-/** Only the explicitly selected local package may change its public LAN origin. */
-export function changeLocalServiceAddress(value: string, ports = runtimePorts): void {
+export function changeBackendAddress(value: string, ports = runtimePorts): boolean {
   const current = deployment();
-  if (current.localService !== true || current.profile !== "development")
-    throw new Error("仅本地服务版支持修改连接地址");
-  const address = normalizeLocalServiceAddress(value);
-  if (address === current.apiBaseUrl) return;
+  const address = normalizeBackendAddress(value);
   if (!ports) throw new Error("应用尚未初始化，请重新打开后再试");
+  if (address === current.apiBaseUrl) {
+    if (ports.get(addressKey) !== address) ports.set(addressKey, address);
+    return false;
+  }
   // Clear authorization before publishing a different endpoint; journals retain their original scope.
   ports.stopHost();
   ports.clearSession();
-  for (const key of ["dq.factoryId", "dq.hostId", "dq.tokenExpiresAt", "dq.tenantId"])
+  for (const key of ["dq.factoryId", "dq.workstation", "dq.hostId", "dq.tokenExpiresAt", "dq.tenantId"])
     ports.remove(key);
   const identity = deploymentIdentity({ ...current, apiBaseUrl: address });
   ports.set("dq.deploymentIdentity", identity);
   ports.set(addressKey, address);
   revision++;
   bootError = "";
+  return true;
 }
 
-/** Vite supplies public metadata; only a local package accepts a validated LAN override. */
 export function deployment(): Readonly<DeploymentConfig> {
-  if (typeof __DEQIN_DEPLOYMENT__ === "undefined")
-    throw new Error("当前安装包部署信息不完整，请联系管理员获取正确版本");
-  const config = effectiveDeployment(__DEQIN_DEPLOYMENT__);
-  if (!isAllowedApiBase(config) || !config.clientId || !config.rsaPublicKey)
-    throw new Error("当前安装包部署信息异常，请联系管理员获取正确版本");
-  return config;
+  const config = packageDeployment();
+  const saved = typeof uni !== "undefined" ? uni.getStorageSync(addressKey) : undefined;
+  if (typeof saved !== "string" || saved === config.apiBaseUrl) return config;
+  // An explicitly saved official address also survives a change of package defaults.
+  const override = { ...config, apiBaseUrl: saved, h5Proxy: false };
+  return isPrivateLanHttpApi(saved) || isAllowedApiBase(override)
+    ? override
+    : config;
 }
 export function apiIdentity(): string {
   return deployment().apiBaseUrl;
@@ -83,19 +86,32 @@ export function currentDeploymentIdentity(): string {
   return deploymentIdentity(deployment());
 }
 
+function previousLocalAddress(identity: unknown): string | undefined {
+  if (typeof identity !== "string") return;
+  try {
+    // A local build stored its default LAN address only as part of the deployment identity.
+    const old = JSON.parse(identity);
+    if (Array.isArray(old) && old.length === 7 && old[0] === "development" &&
+        old[6] === "local-service" && typeof old[1] === "string" && isPrivateLanHttpApi(old[1]))
+      return old[1];
+  } catch { /* Older identity formats can safely be discarded. */ }
+}
+
 export function initializeDeploymentSession(ports: DeploymentPorts): void {
-  runtimePorts = ports;
-  const identity = currentDeploymentIdentity();
-  if (ports.get("dq.deploymentIdentity") !== identity) {
+  const previous = ports.get("dq.deploymentIdentity");
+  if (previous !== currentDeploymentIdentity()) {
     // Do not reuse a token/host belonging to an address entered in an older build.
     ports.stopHost();
     ports.clearSession();
-    for (const key of ["dq.factoryId", "dq.hostId", "dq.tokenExpiresAt"])
+    for (const key of ["dq.factoryId", "dq.workstation", "dq.hostId", "dq.tokenExpiresAt"])
       ports.remove(key);
-    ports.set("dq.deploymentIdentity", identity);
+    const legacy = previousLocalAddress(previous);
+    if (legacy && !ports.get(addressKey)) ports.set(addressKey, legacy);
+    ports.set("dq.deploymentIdentity", currentDeploymentIdentity());
   }
   // Pending journals keep their original API/tenant/account/factory identities.
   for (const key of ["dq.server", "dq.clientId", "dq.tenantId", "dq.publicKey"])
     ports.remove(key);
+  runtimePorts = ports;
   bootError = "";
 }

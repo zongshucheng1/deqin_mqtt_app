@@ -7,7 +7,6 @@ export interface DeploymentConfig {
   tenantMode: "fixed" | "discovery";
   tenantId: string;
   h5Proxy: boolean;
-  localService?: boolean;
 }
 /** Canonical RFC1918 IPv4 origin only; do not use URL's legacy numeric-host coercion. */
 export function isPrivateLanHttpApi(value: string): boolean {
@@ -22,11 +21,9 @@ export function resolveDeployment(
   env: Record<string, string | undefined>,
   mode: string,
   platform: string,
-  reviewed: { localService?: boolean } = {},
 ): Readonly<DeploymentConfig> {
   const failures: string[] = [];
   const profile = mode === "development" ? "development" : "production";
-  const localService = reviewed.localService === true;
   const apiBaseUrl = (env.VITE_API_BASE_URL || "").trim().replace(/\/+$/, "");
   const clientId = (env.VITE_AUTH_CLIENT_ID || "").trim();
   const rsaPublicKey = (env.VITE_AUTH_RSA_PUBLIC_KEY || "")
@@ -34,11 +31,6 @@ export function resolveDeployment(
     .replace(/\\n/g, "\n");
   const tenantMode = env.VITE_AUTH_TENANT_MODE || "discovery";
   const tenantId = (env.VITE_AUTH_TENANT_ID || "").trim();
-  if ((env.VITE_LOCAL_SERVICE && !["true", "false"].includes(env.VITE_LOCAL_SERVICE)) ||
-      ((env.VITE_LOCAL_SERVICE === "true" || env.DEQIN_BUILD_PROFILE === "local-service") && !localService) ||
-      (localService && (profile !== "development" || env.VITE_LOCAL_SERVICE !== "true" ||
-        env.DEQIN_BUILD_PROFILE !== "local-service")))
-    failures.push("本地服务必须使用已审核的 local-service selector，不能仅用环境变量放开 HTTP");
   if (env.VITE_APP_PROFILE && env.VITE_APP_PROFILE !== profile)
     failures.push(
       "VITE_APP_PROFILE 必须与构建 mode 一致，开发联调必须显式使用 --mode development",
@@ -59,12 +51,9 @@ export function resolveDeployment(
     } catch {
       /* Report the deployment error below. */
     }
-    if (localService && !isPrivateLanHttpApi(apiBaseUrl))
-      failures.push("本地服务 API 必须是 HTTP 私有 IPv4 地址及有效端口，不能包含路径、凭据或查询参数");
-    else if (
+    if (
       !validHttps &&
-      !(profile === "development" && apiBaseUrl === "http://127.0.0.1:8080") &&
-      !(localService && isPrivateLanHttpApi(apiBaseUrl))
+      !(profile === "development" && apiBaseUrl === "http://127.0.0.1:8080")
     )
       failures.push(
         "API 地址必须使用 HTTPS；显式 development 联调仅允许 http://127.0.0.1:8080",
@@ -94,7 +83,6 @@ export function resolveDeployment(
     tenantMode: tenantMode as DeploymentConfig["tenantMode"],
     tenantId: tenantMode === "fixed" ? tenantId : "",
     h5Proxy: profile === "development" && platform === "h5",
-    localService,
   });
 }
 export function deploymentIdentity(config: Readonly<DeploymentConfig>): string {
@@ -105,14 +93,10 @@ export function deploymentIdentity(config: Readonly<DeploymentConfig>): string {
     config.tenantMode,
     config.tenantId,
     config.rsaPublicKey,
-    ...(config.localService === true ? ["local-service"] : []),
   ]);
 }
 export function isAllowedApiBase(config: Readonly<DeploymentConfig>): boolean {
   // Keep runtime validation lexical for older Android service contexts without URL.
-  if (config.localService === true)
-    return config.profile === "development" && isPrivateLanHttpApi(config.apiBaseUrl);
-  if (config.localService != null && config.localService !== false) return false;
   return (
     /^https:\/\/[^/?#@\s]+(?:\/[^?#\s]*)?$/.test(config.apiBaseUrl) ||
     (config.profile === "development" &&

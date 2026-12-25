@@ -49,7 +49,7 @@ test("读取的协议错误保持错误，合法data:null仍可表达真实空�
     );
   }
   setup(JSON.stringify({ code: 200, data: null }));
-  assert.equal(await request("/inout/print-configs/RAW_WOOD"), null);
+  assert.equal(await request("/inout/production/duty"), null);
 });
 test("可信字段拒绝保留field/errorCode，HTTP与成功body矛盾不能结清写入", async () => {
   setup(

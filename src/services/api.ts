@@ -1,28 +1,25 @@
+import type { Duty, ProductionContext } from "../domain/production";
 import { useSession } from "../stores/session";
-import { request } from "./http";
-import { write, requestKey } from "./journal";
+import { ApiError, request } from "./http";
+import { write, requestKey, createOperation } from "./journal";
 import type {
   CreateRecord,
+  StorageArea, AreaChange, ActiveDuty,
+  WorkPreference, LedgerMovement, Direction, StationDuty, VoidRequest, CustomerShipment,
   Id,
   Label,
   Member,
   PageResult,
-  Printer,
-  PrintConfig,
+  PrintTarget,
   PrintJob,
   RecordItem,
   RecordQuery,
   Statistics,
   Warehouse,
-  Host,
-  HostDiagnostics,
-  DeviceCommand,
   PlatformRoleOption,
-  PrintAgentCapabilities,
 } from "../domain/types";
 import { assertRoleOptions } from "../domain/authorization";
 import { factoryTimeZone } from "../domain/format";
-import { validateRawVolumeResult, type RawVolumeInput } from "../domain/raw-wood-volume";
 const scoped = (payload: Record<string, unknown> = {}) => ({
   ...payload,
   factoryId: useSession().factoryId,
@@ -71,14 +68,119 @@ function labelView(label: any): Label {
   };
 }
 export const api = {
-  async previewRawVolume(input: RawVolumeInput) {
-    return validateRawVolumeResult(await request("/inout/raw-wood/volume-preview", {
-      method: "POST", data: input,
-    }));
+  customerShipments(query: Record<string, unknown>) {
+    return request<PageResult<CustomerShipment>>("/inout/customer-shipments", { data: scoped(query) });
+  },
+  ledger(query: Record<string, unknown>) {
+    return request<PageResult<LedgerMovement>>("/inout/ledger", { data: scoped(query) });
+  },
+  async filterActors(warehouseType?: Warehouse, warehouseId?: Id, direction?: Direction) {
+    type Actor = { actorId: Id; actorName: string };
+    const scope = useSession().currentScope();
+    const data = scoped({ warehouseType, warehouseId, direction });
+    try {
+      return await request<Actor[]>("/inout/filter-actors", { data });
+    } catch (error) {
+      // Older deployments return this platform envelope for an unmapped route.
+      if (!(error instanceof ApiError && Number(error.code) === 404 && error.message === "请求地址不存在")) throw error;
+    }
+    const actors = new Map<Id, Actor>();
+    const pageSize = 100;
+    const checkScope = () => {
+      if (!scope || useSession().currentScope() !== scope) throw new Error("当前账号或工厂已切换，请重新筛选");
+    };
+    for (let pageNum = 1; ; pageNum++) {
+      checkScope();
+      const page = await request<PageResult<{ actorId?: Id | null; actorName?: string | null }>>("/inout/ledger", {
+        data: { ...data, pageNum, pageSize },
+      });
+      checkScope();
+      for (const { actorId, actorName } of page.rows) {
+        if (actorId && !actors.has(actorId)) actors.set(actorId, { actorId, actorName: actorName || actorId });
+      }
+      if (!page.rows.length || pageNum * pageSize >= page.total) break;
+    }
+    return [...actors.values()].sort((a, b) =>
+      a.actorName.localeCompare(b.actorName, "zh-CN") || a.actorId.localeCompare(b.actorId, "en", { numeric: true }));
+  },
+  filterOptions(warehouseType: Warehouse, warehouseId?: Id) {
+    return request<Record<string, string[]>>("/inout/filter-options", { data: scoped({ warehouseType, warehouseId }) });
+  },
+  voidEligibility(recordId: Id, outboundId?: Id) {
+    return request<{ mode: "DIRECT" | "REQUEST" | "NONE"; limitMinutes: number; deadlineMs?: number }>("/inout/void-requests/eligibility", { data: scoped({ recordId, outboundId }) });
+  },
+  voidMovement(recordId: Id, outboundId: Id | undefined, reason: string, version: number | undefined, expectedMode: "DIRECT" | "REQUEST") {
+    return mutation<VoidRequest>("document-void:" + (outboundId || recordId), "/void-requests", "POST", { recordId, outboundId, reason, version, expectedMode });
+  },
+  voidRequests(query: Record<string,unknown>) {
+    return request<PageResult<VoidRequest>>("/inout/void-requests", { data: scoped(query) });
+  },
+  reviewVoid(id: Id, decision: "APPROVE" | "REJECT", reason: string) {
+    return mutation<VoidRequest>("review:" + id, "/void-requests/" + id + "/review", "POST", { decision, reason });
+  },
+  async stationDuty(warehouseType?: Warehouse, direction?: Direction) {
+    const duty = await request<StationDuty>("/inout/production/account-duty", {
+      data: scoped(warehouseType && direction ? { warehouseType, direction } : {}),
+    });
+    // 单岗账号可能返回占用中的原岗。多岗账号只可使用所查岗位的班次。
+    if (duty.multiPostAllowed && warehouseType && direction &&
+        (duty.warehouseType !== warehouseType || duty.direction !== direction))
+      throw new Error("返回的班次与所选岗位不符，请刷新后重试");
+    return duty;
+  },
+  onDuty() {
+    return request<ActiveDuty[]>("/inout/production/on-duty", { data: scoped() });
+  },
+  forceEnd(row: ActiveDuty, reason: string) {
+    return mutation<{ id: Id; ended: true; forced: true }>("force-end:" + row.kind + ":" + row.dutyId, "/production/force-end",
+      "POST", { kind: row.kind, expectedDutyId: row.dutyId, reason });
+  },
+  handoverStation(warehouseType: Warehouse, direction: Direction, expectedDutyId: Id | null, workerId: Id | null, note: string) {
+    if (workerId === null && !expectedDutyId) throw new Error("当前岗位无人当班，请刷新班次");
+    // 同一工人只能在一个人工岗位当班，跨岗前须先核对结果未知的交接请求。
+    return mutation<StationDuty & { id: Id; ended?: boolean }>("handover:account", "/production/account-duty", "POST", { warehouseType, direction, expectedDutyId, workerId, note });
+  },
+  saveWorkPreference(data: WorkPreference) {
+    return settingWrite<WorkPreference>("/work-preferences", "PUT", { ...data });
+  },
+  memberPreferences(userId: Id) {
+    return request<WorkPreference[]>("/inout/work-preferences", { data: scoped({ userId }) });
+  },
+  releaseMemberDryer(userId: Id, expectedTargetDryerId: Id) {
+    return request<WorkPreference>("/inout/work-preferences", {
+      method: "PUT",
+      data: scoped({ userId, warehouseType: "PEELING", direction: "OUT", expectedTargetDryerId, targetDryerId: null }),
+      write: true,
+    });
+  },
+  storageAreas(warehouseId: Id) {
+    return request<StorageArea[]>("/inout/storage-areas", { data: scoped({ warehouseId }) });
+  },
+  saveArea(area: Omit<StorageArea, "id" | "version"> & Partial<Pick<StorageArea, "id" | "version">>) {
+    return settingWrite<StorageArea>("/storage-areas", area.id ? "PUT" : "POST", { ...area });
+  },
+  removeArea(area: StorageArea) {
+    const factory = encodeURIComponent(useSession().factoryId);
+    return request<void>("/inout/storage-areas/" + encodeURIComponent(area.id) + "?factoryId=" + factory +
+      "&version=" + encodeURIComponent(area.version), { method: "DELETE", write: true });
+  },
+  areaPreference(warehouseId: Id) {
+    return request<{ warehouseId: Id; defaultAreaId?: Id }>("/inout/storage-area-preference", { data: scoped({ warehouseId }) });
+  },
+  saveAreaPreference(warehouseId: Id, defaultAreaId: Id) {
+    return settingWrite("/storage-area-preference", "PUT", { warehouseId, defaultAreaId });
+  },
+  areaChanges(recordId: Id) {
+    return request<AreaChange[]>("/inout/records/" + encodeURIComponent(recordId) + "/area-changes", { data: scoped() });
+  },
+  changeArea(record: RecordItem, toAreaId: Id, expectedDutyId: Id) {
+    return mutation<RecordItem>("change-area:" + record.id, "/records/" + record.id + "/change-area", "POST",
+      { version: record.version, toAreaId, expectedDutyId });
   },
   async records(query: RecordQuery & { quantitySource?: string } = {}) {
     const page = await request<PageResult<RecordItem>>("/inout/records", {
-      data: scoped({ ...query }),
+      // uni.request 会把 undefined 编成空字符串，数值条件未填写时直接省略。
+      data: scoped(Object.fromEntries(Object.entries(query).filter(([, value]) => value != null && value !== ""))),
     });
     page.rows.forEach(recordValid);
     return page;
@@ -91,19 +193,57 @@ export const api = {
     );
   },
   create(data: CreateRecord) {
+    const payload = { ...data, detail: { ...data.detail } };
+    delete payload.detail.storageArea;
+    if (data.warehouseType === "RAW_WOOD") {
+      delete payload.moisturePct;
+    } else if (data.warehouseType === "PEELING" || data.warehouseType === "DRYING") {
+      if (payload.materialOrigin === "PURCHASE") {
+        for (const key of ["deviceId", "expectedDeviceDutyId", "physicalStackKey", "upstreamRecordNo", "proxyConfirmed", "historicalEntry"] as const)
+          delete payload[key];
+        for (const key of ["machineNumber", "team", "boardInStatus", "batchNo"]) delete payload.detail[key];
+        for (const key of ["purchaseSupplierName", "supplierBatchNo"] as const) {
+          const value = payload[key]?.trim();
+          if (value) payload[key] = value;
+          else delete payload[key];
+        }
+        if (!String(payload.detail.qualityRatioPct ?? "").trim()) delete payload.detail.qualityRatioPct;
+      }
+      for (const key of ["customerCode", "densityRatio"]) {
+        const value = String(data.detail[key] ?? "").trim();
+        if (value && (key !== "densityRatio" || data.warehouseType === "DRYING")) payload.detail[key] = value;
+        else delete payload.detail[key];
+      }
+    }
+    if (["RAW_WOOD", "PEELING", "DRYING"].includes(data.warehouseType)) delete payload.recordNo;
     return mutation<RecordItem>(
-      "create:" + data.warehouseType,
+      createOperation(payload.warehouseType, payload.deviceId),
       "/records",
       "POST",
-      data as unknown as Record<string, unknown>,
+      payload as unknown as Record<string, unknown>,
     );
   },
-  outbound(record: RecordItem) {
+  resolveUpstream(warehouseType: Warehouse, deviceId: string, content: string) {
+    return request<{ recordNo: string }>("/inout/production/upstream/resolve", { method:"POST", data:scoped({ warehouseType, deviceId, content }) });
+  },
+  productionContext(warehouseType?: Warehouse) {
+    return request<ProductionContext>("/inout/production/context", { data: scoped({ warehouseType }) });
+  },
+  duty(deviceId: Id, businessAtMs?: number) {
+    return request<Duty | null>("/inout/production/duty", { data: scoped(businessAtMs == null ? { deviceId } : { deviceId, businessAtMs }) });
+  },
+  changeDuty(deviceId: Id, expectedDutyId: Id | null, workerId: Id | null, accountDutyId?: Id) {
+    return mutation<(Duty & { id:string; ended:false }) | { id:string; ended:true }>("device-duty:" + deviceId, "/production/duty", "POST", { deviceId, expectedDutyId, workerId, accountDutyId });
+  },
+  supplement(record: RecordItem, data: { purchaseSupplierName?: string; supplierBatchNo?: string; expectedDutyId?: Id; moisturePct?: string; upstreamRecordNo?: string; workerId?: Id; reason?: string; lengthMm?: string; widthMm?: string; thicknessMm?: string; customerCode?: string; densityRatio?: string }) {
+    return mutation<RecordItem>("supplement:" + record.id, "/records/" + record.id + "/supplement", "POST", { version: record.version, ...data });
+  },
+  outbound(record: RecordItem, data: { confirmUnknownSource?: boolean; expectedDutyId: Id; targetDeviceIds?: Id[]; customerId?: Id; customerName?: string }) {
     return mutation<RecordItem>(
       "outbound:" + record.id,
       "/records/" + record.id + "/outbound",
       "POST",
-      { version: record.version },
+      { version: record.version, ...data },
     );
   },
   delete(record: RecordItem, reason: string) {
@@ -121,6 +261,12 @@ export const api = {
         data: scoped({ content, warehouseType }),
       }),
     );
+  },
+  async finishedDetail(content: string) {
+    return recordValid(await request<RecordItem>("/inout/qr/finished-detail", {
+      method: "POST",
+      data: scoped({ content }),
+    }));
   },
   async statistics(range: Record<string, unknown> = {}) {
     const data = await request<any>("/inout/statistics", {
@@ -151,7 +297,7 @@ export const api = {
         ...w,
         currentStock: w.currentStock || metric(w.currentQuantity, w.unit),
         currentBatches:
-          typeof w.currentBatches === "object"
+          w.currentBatches != null && typeof w.currentBatches === "object"
             ? w.currentBatches
             : metric(w.currentBatches, "批"),
         periodInbound: w.periodInbound || metric(w.inboundQuantity, w.unit),
@@ -212,20 +358,12 @@ export const api = {
       data: scoped({ pageNum: 1, pageSize: 30, ...filters }),
     });
   },
-  printAgentCapabilities() {
-    return request<PrintAgentCapabilities>("/inout/print-agent/capabilities", {
-      data: scoped(),
-    });
+  printTargets(warehouseType: Warehouse) {
+    return request<PrintTarget[]>("/inout/print-agent/configs", { data: scoped({ warehouseType }) });
   },
   job(id: Id) {
     return request<PrintJob>("/inout/print-jobs/" + encodeURIComponent(id), {
       data: scoped(),
-    });
-  },
-  queue(recordId: Id, labelId: Id) {
-    return mutation<PrintJob>("queue:" + recordId, "/print-jobs", "POST", {
-      recordId,
-      labelId,
     });
   },
   jobAction(
@@ -238,58 +376,6 @@ export const api = {
       "/print-jobs/" + job.id + "/" + action,
       "POST",
       { version: job.version, ...extra },
-    );
-  },
-  printers() {
-    return request<Printer[]>("/inout/printers", { data: scoped() });
-  },
-  savePrinter(data: Partial<Printer>) {
-    return settingWrite<Printer>(
-      "/printers" + (data.id ? "/" + data.id : ""),
-      data.id ? "PUT" : "POST",
-      data as Record<string, unknown>,
-    );
-  },
-  devicePrinter(data: Partial<Printer> & { deviceId?: string }) {
-    return settingWrite<Printer>("/device-print/printers","POST",data as Record<string,unknown>);
-  },
-  devicePrintPending(deviceId:string) {
-    return request<{machinePrintingEnabled:boolean;jobs:{id:string;status:string}[]}>("/inout/device-print/pending",{data:scoped({deviceId})});
-  },
-  machinePrintConfig(warehouse:Warehouse) {
-    return request<{executionDeviceId?:string;autoPrint:number;version:number}>("/inout/device-print/machine/"+warehouse,{data:scoped()});
-  },
-  designateMachinePrinter(warehouse:Warehouse,data:Record<string,unknown>) {
-    return settingWrite<{executionDeviceId?:string;autoPrint:number;version:number}>("/device-print/machine/"+warehouse,"PUT",data);
-  },
-  configs(warehouse: Warehouse) {
-    return request<PrintConfig | null>("/inout/print-configs/" + warehouse, {
-      data: scoped(),
-    });
-  },
-  saveConfig(config: PrintConfig) {
-    return settingWrite<PrintConfig>(
-      "/print-configs/" + config.warehouseType,
-      "PUT",
-      config as unknown as Record<string, unknown>,
-    );
-  },
-  configAction(
-    warehouse: Warehouse,
-    action: "detect" | "test" | "confirm",
-    data: Record<string, unknown>,
-  ) {
-    return settingWrite<Record<string, unknown>>(
-      "/print-configs/" + warehouse + "/" + action,
-      "POST",
-      data,
-    );
-  },
-  testFile(warehouse: Warehouse, data: Record<string, unknown>) {
-    return settingWrite<Record<string, unknown>>(
-      "/print-configs/" + warehouse + "/test-file",
-      "POST",
-      data,
     );
   },
   members() {
@@ -319,88 +405,6 @@ export const api = {
     return settingWrite<void>("/members/" + member.id + "/" + action, "PUT", {
       version: member.version,
       ...data,
-    });
-  },
-  hosts() {
-    return request<Host[]>("/inout/hosts", { data: scoped() });
-  },
-  hostDiagnostics(id: Id) {
-    return request<HostDiagnostics>(
-      "/inout/hosts/" + encodeURIComponent(id) + "/diagnostics",
-      { data: scoped() },
-    );
-  },
-  registerHost(data: Record<string, unknown>) {
-    return request<Host>("/inout/hosts", {
-      method: "POST",
-      data: scoped(data),
-      write: true,
-    });
-  },
-  captureDevices() {
-    return request<Record<string, any>[]>("/inout/capture-devices", {
-      data: scoped(),
-    });
-  },
-  deviceCommands(filters: Record<string, unknown> = {}) {
-    return request<PageResult<DeviceCommand>>("/inout/device-commands", {
-      data: scoped({ pageNum: 1, pageSize: 20, ...filters }),
-    });
-  },
-  deviceCommand(id: Id) {
-    return request<DeviceCommand>(
-      "/inout/device-commands/" + encodeURIComponent(id),
-      { data: scoped() },
-    );
-  },
-  reviewCommand(
-    command: DeviceCommand,
-    action: "CANCEL" | "REVIEW",
-    reason: string,
-  ) {
-    return mutation<DeviceCommand>(
-      "command-review:" + command.commandId,
-      "/device-commands/" + encodeURIComponent(command.commandId) + "/review",
-      "POST",
-      { version: command.version, action, reason },
-    );
-  },
-  captureRules() {
-    return request<Record<string, any>[]>("/inout/ingest-rules", {
-      data: scoped(),
-    });
-  },
-  captureRule(id: Id) {
-    return request<Record<string, any>>("/inout/ingest-rules/" + id, {
-      data: scoped(),
-    });
-  },
-  saveCaptureRule(data: Record<string, unknown>) {
-    const { id, ...body } = data;
-    return request<Record<string, any>>(
-      "/inout/ingest-rules" + (id ? "/" + id : ""),
-      { method: id ? "PUT" : "POST", data: scoped(body), write: true },
-    );
-  },
-  disableCaptureRule(id: Id, version: number) {
-    return request(
-      "/inout/ingest-rules/" +
-        id +
-        "?factoryId=" +
-        encodeURIComponent(useSession().factoryId) +
-        "&version=" +
-        version,
-      { method: "DELETE", write: true },
-    );
-  },
-  captureEvents(filters: Record<string, unknown> = {}) {
-    return request<PageResult<Record<string, any>>>("/inout/ingest-events", {
-      data: scoped({ pageNum: 1, pageSize: 20, ...filters }),
-    });
-  },
-  captureEvent(id: Id) {
-    return request<Record<string, any>>("/inout/ingest-events/" + id, {
-      data: scoped(),
     });
   },
 };

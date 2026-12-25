@@ -5,6 +5,42 @@ export type Warehouse =
   | "DRYING"
   | "WOOD_CORE"
   | "WHITE_BARK";
+export interface EntityWarehouse {
+  id: Id;
+  warehouseId?: Id;
+  warehouseType: Warehouse;
+  warehouseCode: string;
+  actions?: string[];
+  warehouseName: string;
+  enabled: number | boolean;
+}
+export interface StorageArea {
+  id: Id;
+  warehouseId: Id;
+  areaCode: string;
+  areaName: string;
+  sortOrder: number;
+  enabled: number | boolean;
+  version: number;
+}
+export interface AreaChange {
+  id: Id;
+  fromAreaName?: string;
+  toAreaName: string;
+  workerName: string;
+  changedAtMs: number | string;
+  userId: Id;
+}
+export type MaterialOrigin = "PRODUCTION" | "PURCHASE" | "GENERAL";
+export type Direction = "IN" | "OUT";
+export interface WorkPreference {
+  warehouseType: Warehouse;
+  direction: Direction;
+  defaultWarehouseId?: Id;
+  defaultDeviceId?: Id;
+  defaultPrintConfigId?: Id | null;
+  targetDryerId?: Id | null;
+}
 export type QuantitySource =
   | "APP_INPUT"
   | "AUTO_STACK"
@@ -17,6 +53,8 @@ export interface Factory {
   timezone: string;
 }
 export interface Capabilities {
+  factoryManage?: boolean;
+  statisticsOnly?: boolean;
   work: boolean;
   manage: boolean;
 }
@@ -40,7 +78,7 @@ export interface PageResult<T> {
 }
 export interface Label {
   id: Id;
-  status: "PENDING" | "GENERATING" | "READY" | "FAILED";
+  status: "PENDING" | "GENERATING" | "READY" | "FAILED" | "RECYCLED";
   requestKey?: string;
   version?: number;
   templateCode?: string;
@@ -52,6 +90,9 @@ export interface Label {
   errorMessage?: string;
 }
 export interface RecordItem {
+  warehouseId?: Id;
+  warehouseName?: string;
+  businessAtMs?: string | number;
   id: Id;
   factoryId: Id;
   warehouseType: Warehouse;
@@ -94,6 +135,20 @@ export interface RecordItem {
   }[];
 }
 export interface CreateRecord {
+  materialOrigin?: MaterialOrigin;
+  purchaseSupplierName?: string;
+  supplierBatchNo?: string;
+  warehouseId?: Id;
+  storageAreaId?: Id;
+  physicalStackKey?: string;
+  businessAtMs?: number;
+  deviceId?: string;
+  expectedDutyId?: string;
+  expectedDeviceDutyId?: Id | null;
+  historicalEntry?: boolean;
+  proxyConfirmed?: boolean;
+  moisturePct?: string;
+  upstreamRecordNo?: string;
   printingMode?: "DEVICE" | "SERVER";
   warehouseType: Warehouse;
   recordDate: string;
@@ -101,73 +156,102 @@ export interface CreateRecord {
   quantity: string;
   detail: Record<string, string | number>;
 }
-export interface HostDiagnostics {
-  host: {
-    id: Id;
-    hostCode: string;
-    hostName: string;
-    bootId?: string;
-    enabled: number;
-    lastHeartbeatAtMs?: string;
-    version: number;
-  };
-  factoryId: Id;
-  observedAtMs: string;
-  captureResources: {
-    ruleId: Id;
-    deviceId: Id;
-    streamKey: string;
-    warehouseType: Warehouse;
-    enabled: number;
-  }[];
-  printers: {
-    id: Id;
-    printerCode: string;
-    printerName: string;
-    enabled: number;
-  }[];
-  leases: {
-    resourceType: string;
-    resourceKey: string;
-    expiresAtMs: string;
-    state: "ACTIVE" | "EXPIRED" | "FENCED";
-  }[];
-  lastIngestMessageAtMs?: string;
-  pendingPrintTasks: number;
-  activePrintTasks: number;
-  unknownPrintTasks: number;
-}
-export interface DeviceCommand {
-  commandId: Id;
-  ruleId: Id;
-  eventId: Id;
-  eventKey: string;
-  recordId?: Id;
-  commandType: string;
-  status: string;
-  expectedSourceEpoch: string;
-  expectedEdgeGeneration: string;
-  expiresAtMs: string;
-  publishedAtMs?: string;
-  acknowledgedAtMs?: string;
-  attemptCount: number;
-  lastError?: string;
-  version: number;
-  operations: {
-    id: Id;
-    operation: string;
-    actorUserId?: Id;
-    occurredAtMs: string;
-    reason?: string;
-  }[];
-}
 export interface Metric {
   value: string | null;
   unit: string;
   available: boolean;
   reason?: string;
 }
+export interface VoidRequest {
+  warehouseType?: Warehouse;
+  requestedAtMs?: string | number;
+  id: Id;
+  recordId: Id;
+  outboundId?: Id;
+  warehouseName?: string;
+  recordNo?: string;
+  documentNo?: string;
+  applicantName?: string;
+  warehouseId?: Id;
+  reviewNote?: string;
+  quantity?: string;
+  status: string;
+  reason: string;
+  reviewReason?: string;
+}
+export interface StationDuty {
+  warehouseType?: Warehouse;
+  direction?: Direction;
+  multiPostAllowed?: boolean;
+  canHandover?: boolean;
+  note?: string;
+  fromWorkerName?: string;
+  fromWorkerNo?: string;
+  workerNo?: string;
+  dutyId?: Id | null;
+  workerId?: Id | null;
+  workerName?: string | null;
+  startedAtMs?: string | number | null;
+  candidates: {workerId:Id;workerName:string;workerNo:string}[];
+}
+export interface ActiveDuty {
+  kind: "ACCOUNT" | "DEVICE";
+  dutyId: Id;
+  userId: Id;
+  userName?: string;
+  workerNo: string;
+  workerName: string;
+  warehouseType: Warehouse;
+  direction: Direction;
+  startedAtMs: number | string;
+  deviceName?: string;
+  deviceId?: Id;
+}
+export interface CustomerShipment {
+  customerName: string;
+  quantity: string;
+  batches: number;
+  latestAtMs: number | string;
+  boardAttribute?: string | null;
+  lengthMm?: string | null;
+  widthMm?: string | null;
+  thicknessMm?: string | null;
+  grade?: string | null;
+}
+export interface LedgerMovement {
+  materialOrigin?: MaterialOrigin;
+  id: Id;
+  recordId: Id;
+  direction: Direction;
+  documentNo?: string;
+  detail?: Record<string, unknown>;
+  warehouseId: Id;
+  warehouseType: Warehouse;
+  warehouseName?: string;
+  recordNo: string;
+  quantity: string;
+  businessAtMs: string | number;
+  submittedAtMs?: string | number;
+  actorName?: string;
+  workerName?: string;
+  operatorWorkerName?: string;
+  actorUserId?: string;
+  customerName?: string;
+  destination?: string;
+  status?: string;
+  version?: number;
+  voidMode?: string;
+}
 export interface WarehouseStatistics {
+  currentVolumeM3?: string | null;
+  physicalWarehouses?: { warehouseId: Id; warehouseName: string; currentVolumeM3?: string | null; currentQuantity?: string; inboundQuantity?:string; outboundQuantity?:string; currentBatches?: number; inboundBatches?: number; outboundBatches?: number }[];
+  dimensions?: Record<string, { value: string; quantity: string; batches: number }[]>;
+  measures?: {
+    moistureSamples: number; moistureMissing: number;
+    moistureUnverified?: number; moistureOtherBasis?: number; volumeMissing?: number; moistureBasis?: "WET" | "DRY" | "UNVERIFIED";
+    moistureAvg: string | null; moistureMin: string | null; moistureMax: string | null;
+    volumeGe6M3: string; volumeLt6M3: string; volumeM3: string;
+  };
   warehouseType: Warehouse;
   currentStock: Metric;
   currentBatches: Metric;
@@ -177,6 +261,16 @@ export interface WarehouseStatistics {
   periodOutboundBatches: Metric;
   manualQuantity?: Metric;
   machineQuantity?: Metric;
+  materialOrigins?: {
+    materialOrigin: MaterialOrigin;
+    unit: string;
+    currentQuantity: string;
+    currentBatches: number;
+    inboundQuantity: string;
+    inboundBatches: number;
+    outboundQuantity: string;
+    outboundBatches: number;
+  }[];
   sources?: {
     quantitySource: QuantitySource;
     recordSource: "APP" | "MQTT";
@@ -203,6 +297,18 @@ export interface Statistics {
   factoryTimezone: string;
 }
 export interface RecordQuery {
+  materialOrigin?: MaterialOrigin;
+  dryness?: string;
+  woodScalePct?: string;
+  woodGrade?: string;
+  customerCode?: string;
+  densityRatio?: string;
+  storageAreaId?: Id;
+  warehouseId?: Id;
+  rawRecordNo?: string;
+  peelingRecordNo?: string;
+  customerName?: string;
+  deviceId?: string;
   warehouseType?: Warehouse;
   stockStatus?: StockStatus;
   quantitySource?: QuantitySource;
@@ -224,7 +330,6 @@ export type PrintStatus =
   | "FAILED"
   | "UNKNOWN"
   | "CANCELLED";
-export type PrinterProtocol = "IPP" | "IPPS" | "USB_TSPL";
 /** Read-only Windows queue evidence; it never confirms physical paper output. */
 export interface PrintObservation {
   sequence: number;
@@ -238,7 +343,17 @@ export interface PrintObservation {
   totalPages?: number;
   physicalCompletionConfirmed: false;
 }
-export interface PrintJob {
+export interface PrintDeviceStatus {
+  protocol?: "WINDOWS_SPOOL" | "GPRINTER_TSPL";
+  monitorTspl?: boolean;
+  hardwareState?: string;
+}
+export interface PrintJob extends PrintDeviceStatus {
+  confirmedCopies?: number;
+  materialOrigin?: MaterialOrigin;
+  productionDeviceId?: Id;
+  productionDeviceName?: string;
+  warehouseId?: Id;
   executionMode?: "DEVICE" | "HOST" | "PC_AGENT";
   deviceId?: string;
   id: Id;
@@ -278,7 +393,9 @@ export interface PrintJob {
       message?: string;
       remoteJobId?: string;
       remoteJobUri?: string;
-      deliveryKind?: "USB_BYTES" | "WINDOWS_SPOOL" | "RAW_TCP";
+      deliveryKind?: "USB_BYTES" | "WINDOWS_SPOOL" | "RAW_TCP" | "GPRINTER_TSPL";
+      physicalCompletionConfirmed?: boolean;
+      confirmedCopies?: number;
       observation?: PrintObservation | null;
     };
     errorCode?: string;
@@ -292,39 +409,19 @@ export interface PrintJob {
     reason?: string;
   }[];
 }
-export interface PrintAgentCapabilities {
-  warehouses: {
-    warehouseType: Warehouse;
-    serverManagedPrinting: boolean;
-    executionMode?: "PC_AGENT" | null;
-  }[];
-}
-export interface Printer {
+export interface PrintTarget extends PrintDeviceStatus {
+  pendingCount?: number;
   id: Id;
-  printerName: string;
-  endpointUri: string;
-  protocol: PrinterProtocol;
-  enabled: number;
-  version: number;
-  capabilities?: Record<string, unknown>;
-}
-export interface PrintConfig {
-  id?: Id;
   warehouseType: Warehouse;
   printerId: Id;
-  paperCode?: string;
-  paperWidthMm: string;
-  paperHeightMm: string;
+  printerName: string;
+  hostName: string;
+  queueName: string;
   templateCode: string;
-  templateRevision: number;
-  copies: number;
-  horizontalOffsetMm: string;
-  verticalOffsetMm: string;
-  autoPrint: number;
+  available: boolean;
+  online: boolean;
   version: number;
-  configFingerprint?: string;
-  verifiedFingerprint?: string;
-  verifiedAtMs?: number;
+  autoPrint: number;
 }
 export interface Member {
   id: Id;
@@ -344,12 +441,4 @@ export interface Member {
   protectedSuperAdmin: boolean;
   status: "0" | "1";
   version: number;
-}
-export interface Host {
-  id: Id;
-  hostCode: string;
-  hostName: string;
-  enabled: number;
-  version: number;
-  lastHeartbeatAtMs?: number;
 }

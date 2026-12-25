@@ -9,6 +9,7 @@ import {
 } from "../src/services/journal";
 import { requestScope } from "../src/domain/scope";
 import { installTestDeployment } from "./helpers/deployment";
+import { registerWork, requireUpdate } from "../src/services/update-gate";
 installTestDeployment();
 const storage = new Map<string, unknown>();
 let requests: any[] = [];
@@ -66,11 +67,68 @@ test("写入前持久化请求，超时保留同key，原内容重放不会换ke
   assert.equal(requests[1].requestKey, first.key);
   assert.equal(pendingWrites().length, 0);
 });
+test("原木入库、整批调区、补录和出库重试保留首次提交的精确区域、班次和设备", async () => {
+  storage.clear();
+  installTestDeployment({ apiBaseUrl: "https://test.invalid" });
+  const scope = requestScope("https://test.invalid", "t", "4", "7");
+  const base = { factoryId: "7", expectedDutyId: "9223372036854775802" };
+  const cases = [
+    ["create:RAW_WOOD", "/inout/records", { ...base, printingMode: "SERVER", warehouseType: "RAW_WOOD", warehouseId: "9", storageAreaId: "9223372036854775800" }],
+    ["change-area:8", "/inout/records/8/change-area", { ...base, version: "2", toAreaId: "9223372036854775801" }],
+    ["supplement:8", "/inout/records/8/supplement", { ...base, version: "3", upstreamRecordNo: "RW-58" }],
+    ["outbound:9", "/inout/records/9/outbound", { ...base, targetDeviceIds: ["9223372036854775803"] }],
+  ] as const;
+  for (const [operation, path, payload] of cases) {
+    requests = [];
+    unknown = true;
+    await assert.rejects(write(scope, operation, path, "POST", payload));
+    const original = pendingWrites()[0];
+    assert.deepEqual(requests[0], { ...payload, requestKey: original.key });
+    assert.deepEqual(original.payload, payload);
+    await assert.rejects(write(scope, operation, path, "POST", { ...payload, expectedDutyId: "13" }), /上次提交结果尚未确认/);
+    unknown = false;
+    await replay(original, () => scope);
+    assert.deepEqual(requests, [requests[0], requests[0]]);
+    assert.equal(pendingWrites().length, 0);
+  }
+});
 test("规范化内容不受对象属性顺序影响", () => {
   assert.equal(
     canonical({ a: "2.450", b: { id: "999999999999999999" } }),
     canonical({ b: { id: "999999999999999999" }, a: "2.450" }),
   );
+});
+
+test("仓库下班超时后核对同一班次的下班结果，不能把接班或其他班次当成成功", async () => {
+  storage.clear();
+  installTestDeployment({ apiBaseUrl: "https://test.invalid" });
+  const scope = requestScope("https://test.invalid", "t", "4", "7");
+  const payload = { factoryId: "7", warehouseId: "41", direction: "OUT", expectedDutyId: "92", workerId: null, note: "" };
+  requestDetails = [];
+  unknown = true;
+  await assert.rejects(write(scope, "handover:41:OUT", "/inout/production/warehouse-duty", "POST", payload));
+  const original = pendingWrites()[0];
+  assert.equal(original.payload.workerId, null);
+  assert.equal(original.payload.expectedDutyId, "92");
+  const result = { id: "92", ended: true, canHandover: true, candidates: [] };
+  intercept = (options) => {
+    options.success({ statusCode: 200, data: JSON.stringify({ code: 200, data: { completed: true, result } }) });
+    return true;
+  };
+  try {
+    result.ended = false;
+    await assert.rejects(resolvePending(original, () => scope), /请核对原提交结果/);
+    result.ended = true;
+    result.id = "93";
+    await assert.rejects(resolvePending(original, () => scope), /请核对原提交结果/);
+    assert.equal(pendingWrites()[0].key, original.key);
+    result.id = "92";
+    assert.deepEqual(await resolvePending(original, () => scope), result);
+    assert.deepEqual(requestDetails.map(r => r.method), ["POST", "GET", "GET", "GET"]);
+    assert.equal(pendingWrites().length, 0);
+  } finally {
+    intercept = undefined;
+  }
 });
 
 test("数值ID写响应不能丢弃原请求身份", async () => {
@@ -151,7 +209,8 @@ test("核对入库record及标签、打印、命令result时只读取原结果�
   for (const operation of [
     "create:RAW_WOOD",
     "label:41",
-    "enqueue:41",
+    "label-print:41",
+    "reprint:41",
     "verify:41",
     "command-review:41",
   ]) {
@@ -203,6 +262,28 @@ test("核对入库record及标签、打印、命令result时只读取原结果�
     } finally {
       intercept = undefined;
     }
+  }
+});
+test("升级前未确认的直接首印只查询结果，不能重新提交已撤销的接口", async () => {
+  storage.clear();
+  installTestDeployment({ apiBaseUrl: "https://api-a.invalid" });
+  const scope = requestScope("https://api-a.invalid", "t1", "42", "7");
+  const original = {
+    key: "retired-print-41", scope, operation: "queue:41", path: "/inout/print-jobs", method: "POST" as const,
+    payload: { factoryId: "7", recordId: "41", labelId: "42" }, createdAt: Date.now(), uncertain: true,
+  };
+  storage.set("dq.pending", [original]);
+  requestDetails = [];
+  intercept = (options) => {
+    options.success({ statusCode: 404, data: JSON.stringify({ code: 404, msg: "原请求尚未提交", errorCode: "REQUEST_NOT_COMMITTED" }) });
+    return true;
+  };
+  try {
+    await assert.rejects(resolvePending(original, () => scope), /首印请求不能重放/);
+    assert.deepEqual(requestDetails.map(r => r.method), ["GET"]);
+    assert.equal(pendingWrites()[0].key, original.key);
+  } finally {
+    intercept = undefined;
   }
 });
 test("SERVER请求仅404加REQUEST_NOT_COMMITTED证明允许原键原载荷重放，确认后不再创建新键", async () => {
@@ -500,6 +581,46 @@ test("核对接口返回空实体或缺少记录精确字段时仍保留原台�
     } finally {
       intercept = undefined;
     }
+  }
+});
+test("紧急更新只放行一张原单，超时后查询结果不重放或误记本地拦截", async () => {
+  storage.clear();
+  installTestDeployment({ apiBaseUrl: "https://api-a.invalid" });
+  const scope = "scope";
+  const close = registerWork({ kind: "entry", id: () => "RAW_WOOD", active: () => true, scope: () => scope });
+  requireUpdate(true);
+  requestDetails = [];
+  unknown = true;
+  const submit = () => write(scope, "create:RAW_WOOD", "/inout/records", "POST", { factoryId: "7", printingMode: "SERVER" });
+  try {
+    await assert.rejects(submit(), /结果待确认/);
+    const original = pendingWrites()[0];
+    await assert.rejects(submit(), /请先更新/);
+    // A later emergency policy can arrive while the same form still displays an earlier timeout.
+    requireUpdate(false);
+    requireUpdate(true);
+    await assert.rejects(submit(), /仅可查询/);
+    await assert.rejects(write(scope, "reprint:14", "/inout/print-jobs/14/reprint", "POST", { factoryId: "7" }), /请先更新/);
+    assert.equal(pendingWrites().length, 1);
+    assert.equal(requestDetails.length, 1);
+    intercept = (options) => {
+      options.success({ statusCode: 404, data: JSON.stringify({ code: 404, errorCode: "REQUEST_NOT_COMMITTED" }) });
+      return true;
+    };
+    await assert.rejects(resolvePending(original, () => scope), /仅可查询/);
+    assert.equal(pendingWrites()[0].key, original.key);
+    await assert.rejects(resolvePending({ ...original, operation: "review:56" }, () => scope), /仅可查询/);
+    intercept = (options) => {
+      options.success({ statusCode: 200, data: JSON.stringify({ code: 200, data: { record: { id: "70", factoryId: "7", quantity: "1" } } }) });
+      return true;
+    };
+    await resolvePending(original, () => scope);
+    assert.equal(pendingWrites().length, 0);
+    assert.deepEqual(requestDetails.map(r => r.method), ["POST", "GET", "GET"]);
+  } finally {
+    close();
+    requireUpdate(false);
+    intercept = undefined;
   }
 });
 test("核对查询期间切换环境，404也不能向新环境重放", async () => {

@@ -2,8 +2,8 @@
     "name" : "德勤智造",
     "appid" : "__UNI__4275A0F",
     "description" : "企业生产运营管理系统 · 五库出入库",
-    "versionName" : "0.1.25",
-    "versionCode" : 125,
+    "versionName" : "1.0",
+    "versionCode" : 1,
     "transformPx" : false,
     "vueVersion" : "3",
     "uniStatistics" : {
@@ -15,7 +15,7 @@
         "compilerVersion" : 3,
         "splashscreen" : {
             "alwaysShowBeforeRender" : true,
-            "waiting" : true,
+            "waiting" : false,
             "autoclose" : true,
             "delay" : 0
         },
@@ -24,6 +24,14 @@
             "Camera" : {}
         },
         "distribute" : {
+            "splashscreen" : {
+                "androidStyle" : "default",
+                "android" : {
+                    "hdpi" : "src/assets/splash/hdpi.png",
+                    "xhdpi" : "src/assets/splash/xhdpi.png",
+                    "xxhdpi" : "src/assets/splash/xxhdpi.png"
+                }
+            },
             "icons" : {
                 "android" : {
                     "mdpi" : "src/static/app-icons/logo-48.png",
@@ -31,6 +39,19 @@
                     "xhdpi" : "src/static/app-icons/logo-96.png",
                     "xxhdpi" : "src/static/app-icons/logo-144.png",
                     "xxxhdpi" : "src/static/app-icons/logo-192.png"
+                },
+                "ios" : {
+                    "appstore" : "src/assets/app-icons/ios/logo-1024.png",
+                    "iphone" : {
+                        "app@2x" : "src/assets/app-icons/ios/logo-120.png",
+                        "app@3x" : "src/assets/app-icons/ios/logo-180.png",
+                        "spotlight@2x" : "src/assets/app-icons/ios/logo-80.png",
+                        "spotlight@3x" : "src/assets/app-icons/ios/logo-120.png",
+                        "settings@2x" : "src/assets/app-icons/ios/logo-58.png",
+                        "settings@3x" : "src/assets/app-icons/ios/logo-87.png",
+                        "notification@2x" : "src/assets/app-icons/ios/logo-40.png",
+                        "notification@3x" : "src/assets/app-icons/ios/logo-60.png"
+                    }
                 }
             },
             "android" : {
@@ -40,6 +61,7 @@
                 "permissions" : [
                     "<uses-permission android:name=\"android.permission.INTERNET\"/>",
                     "<uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\"/>",
+                    "<uses-permission android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\"/>",
                     "<uses-permission android:name=\"android.permission.CAMERA\"/>"
                 ]
             },
@@ -53,7 +75,7 @@
         }
     },
     "h5" : {
-        "title" : "企业生产运营管理系统",
+        "title" : "MOM生产运营管理系统",
         "router" : {
             "mode" : "hash"
         }

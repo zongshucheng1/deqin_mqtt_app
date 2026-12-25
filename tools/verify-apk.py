@@ -6,13 +6,14 @@ Usage:
   python app/tools/verify-apk.py --apk path/to/dev.apk --report report.json --package-name com.deqin.inout.dev
   python app/tools/verify-apk.py --self-test
 
-Requires Python standard library, Java, and Android SDK build-tools/35.0.0.
+Requires Python standard library, Java, and Android SDK build-tools (default 35.0.0).
 Nothing is installed, extracted, uploaded or executed from the APK. A static PASS
 does not prove runtime UTS loading, AndroidKeyStore behavior, PLC or printer access.
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -44,6 +45,10 @@ EXPECTED_CLASSES = {
         "getSessionTokenByJs", "setSessionTokenByJs", "clearSessionTokenByJs",
         "configureFromServerByJs", "probePrinterByJs", "getHostStatusByJs",
     },
+}
+UPDATE_CLASSES = {
+    "Lcom/deqin/inout/host/android/UpdateBridge;": {"run", "launch"},
+    "Lcom/deqin/inout/host/android/UpdatePackageProvider;": {"openFile"},
 }
 PERMISSIONS = {
     "android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE",
@@ -237,7 +242,7 @@ def dex(data):
                     require(method_index < method_count and methods[method_index]["class"] == descriptor, "Invalid class-data method definition")
                     if code:
                         span(data, code, 16)
-                    if descriptor in EXPECTED_CLASSES:
+                    if descriptor in EXPECTED_CLASSES or descriptor in UPDATE_CLASSES:
                         defined.append({**methods[method_index], "accessFlags": flags, "hasCode": code != 0})
         classes[descriptor] = defined
     return {"version": version, "strings": strings, "classes": classes,
@@ -250,19 +255,50 @@ def tool(command):
             "stdout": completed.stdout.decode("utf-8", "replace"), "stderr": completed.stderr.decode("utf-8", "replace")}
 
 
-def verify(apk, sdk, report, required_abis, package_name=PACKAGE):
+def unique_fields(pairs):
+    fields = dict(pairs)
+    require(len(pairs) == len(fields), "Duplicate build metadata key")
+    return fields
+
+
+def valid_info(info, entry):
+    hashes = {"sourceRef", "nativeFingerprint", "entrySha256", "updatePublicKeySha256"}
+    if not (set(info) == hashes | {"schemaVersion", "environment", "runtimeTag"}
+            and type(info["schemaVersion"]) is int and info["schemaVersion"] == 1
+            and info["environment"] == "production"
+            and all(re.fullmatch(r"[a-f0-9]{64}", info[k]) for k in hashes)
+            and re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", info["runtimeTag"])
+            and info["entrySha256"] == hashlib.sha256(entry).hexdigest()):
+        return False
+    # Match the update configuration rather than the separate RSA login key.
+    endpoint = 'https://meizhi.deqin.info/prod-api'
+    js = entry.decode("utf-8")
+    prefix = 'baseUrl:"' + endpoint + '",publicKey:"-----BEGIN PUBLIC KEY-----'
+    suffix = '-----END PUBLIC KEY-----",runtimeTag:"' + info["runtimeTag"] + '",nativeFingerprint:"' + info["nativeFingerprint"] + '"'
+    if js.count(prefix) != 1 or 'profile:"production",apiBaseUrl:"' + endpoint + '"' not in js:
+        return False
+    body, found, _ = js.split(prefix, 1)[1].partition(suffix)
+    if not found or len(body) > 8192:
+        return False
+    der = base64.b64decode(body.replace("\\n", ""), validate=True)
+    return hashlib.sha256(der).hexdigest() == info["updatePublicKeySha256"]
+
+
+def verify(apk, sdk, report, required_abis, package_name=PACKAGE, exported_www=None,
+           tools_version="35.0.0", certificate_sha256=None, version_code=None, version_name=None, release_info=None):
     package_name = android_package_name(package_name)
     checks = report["checks"]
 
     def check(name, valid, evidence):
         checks.append({"name": name, "passed": bool(valid), "evidence": evidence})
 
-    sdk = sdk / "build-tools" / "35.0.0"
+    require(re.fullmatch(r"\d+\.\d+\.\d+", tools_version), "Invalid Android Build Tools version")
+    sdk = sdk / "build-tools" / tools_version
     aapt = sdk / ("aapt2.exe" if os.name == "nt" else "aapt2")
     signer = sdk / "lib" / "apksigner.jar"
     java_home = Path(os.environ.get("JAVA_HOME", "")) / "bin" / ("java.exe" if os.name == "nt" else "java")
     java = str(java_home) if java_home.is_file() else shutil.which("java")
-    require(aapt.is_file() and signer.is_file() and java, "SDK35 aapt2/apksigner.jar and Java are required")
+    require(aapt.is_file() and signer.is_file() and java, "Android Build Tools " + tools_version + " aapt2/apksigner.jar and Java are required")
     report["tools"] = {
         "badging": tool([str(aapt), "dump", "badging", str(apk)]),
         "manifestTree": tool([str(aapt), "dump", "xmltree", "--file", "AndroidManifest.xml", str(apk)]),
@@ -270,6 +306,14 @@ def verify(apk, sdk, report, required_abis, package_name=PACKAGE):
     }
     for name, result in report["tools"].items():
         check("sdk." + name, result["exitCode"] == 0, {"exitCode": result["exitCode"]})
+    # The raw compiled manifest can contain SDK application metadata.
+    report["tools"]["manifestTree"].pop("stdout", None)
+    if certificate_sha256:
+        signers = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})\s*$",
+                             report["tools"]["signature"]["stdout"], re.M)
+        check("apk.signer", [value.lower() for value in signers] == [certificate_sha256.lower()], signers)
+        check("apk.nonDebugSigner", not re.search(r"certificate DN:.*(?:Android Debug|OFFLINE TEST ONLY)",
+              report["tools"]["signature"]["stdout"], re.I), "release identity")
     report["apk"] = {"path": str(apk), "size": apk.stat().st_size}
     with apk.open("rb") as source:
         report["apk"]["sha256"] = hashlib.file_digest(source, "sha256").hexdigest()
@@ -289,7 +333,15 @@ def verify(apk, sdk, report, required_abis, package_name=PACKAGE):
         manifest = axml(read("AndroidManifest.xml", 8 * 1024 * 1024))
         attrs = manifest["attributes"]
         check("manifest.package", attrs.get("package") == package_name, attrs.get("package"))
+        if version_code is not None:
+            check("manifest.versionCode", str(attrs.get("android:versionCode")) == str(version_code), attrs.get("android:versionCode"))
+        if version_name is not None:
+            check("manifest.versionName", attrs.get("android:versionName") == version_name, attrs.get("android:versionName"))
         check("aapt.package", bool(re.search(r"^package: name='" + re.escape(package_name) + r"'", report["tools"]["badging"]["stdout"], re.M)), package_name)
+        if release_info or certificate_sha256:
+            check("manifest.single", not any(key in attrs for key in (
+                "split", "android:configForSplit", "android:isFeatureSplit", "android:isSplitRequired"
+            )) and not any(node["tag"] == "uses-split" for node in manifest["children"]), "standalone")
         sdk_nodes = [node for node in manifest["children"] if node["tag"] == "uses-sdk"]
         require(len(sdk_nodes) == 1, "Exactly one merged uses-sdk is required")
         sdk_attrs = sdk_nodes[0]["attributes"]
@@ -314,6 +366,14 @@ def verify(apk, sdk, report, required_abis, package_name=PACKAGE):
             check("manifest." + tag + "." + expected, len(found) == 1, {"count": len(found)})
             return found[0] if len(found) == 1 else {"attributes": {}, "children": []}
 
+        if certificate_sha256:
+            check("manifest.release", not app["attributes"].get("android:debuggable", False) and
+                  not app["attributes"].get("android:testOnly", False), "non-debuggable and not test-only")
+            check("manifest.installPermission", "android.permission.REQUEST_INSTALL_PACKAGES" in permissions, "REQUEST_INSTALL_PACKAGES")
+            provider = component("provider", "com.deqin.inout.host.android.UpdatePackageProvider")["attributes"]
+            check("manifest.updateProvider", provider.get("android:exported") is False and
+                  provider.get("android:grantUriPermissions") is True and
+                  provider.get("android:authorities") == package_name + ".inout-update", provider)
         service = component("service", "com.deqin.inout.host.android.HostService")
         service_attrs = service["attributes"]
         service_type = service_attrs.get("android:foregroundServiceType")
@@ -337,7 +397,39 @@ def verify(apk, sdk, report, required_abis, package_name=PACKAGE):
         for resource in ["app-service.js", "app-config-service.js", "app-config.js", "__uniappview.html"]:
             name = prefix + resource
             check("resources." + resource, name in names and archive.getinfo(name).file_size > 0, {"path": name, "size": archive.getinfo(name).file_size if name in names else 0})
-        report["resources"] = {"appId": APP_ID, "wwwPrefix": prefix, "wwwEntryCount": sum(name.startswith(prefix) for name in names)}
+        if release_info or certificate_sha256 or "assets/deqin/release.json" in names:
+            packaged = read("assets/deqin/release.json", 16 * 1024)
+            if release_info:
+                require(packaged == release_info.read_bytes(), "Signed build metadata differs from the local build record")
+            info = json.loads(packaged.decode("utf-8"), object_pairs_hook=unique_fields)
+            entry = read(prefix + "app-service.js")
+            check("resources.buildMetadata", valid_info(info, entry), "schema v1, production, entry and fingerprints")
+            widget = app_manifest.get("version", {})
+            check("resources.version", str(widget.get("code")) == str(attrs.get("android:versionCode"))
+                  and widget.get("name") == attrs.get("android:versionName"), "matches Android version")
+        packaged_files = {info.filename[len(prefix):] for info in infos
+                          if info.filename.startswith(prefix) and not info.is_dir()}
+        if "app-service.js" in packaged_files:
+            app_service = read(prefix + "app-service.js")
+            required = {
+                b"/static/company-logo.png": "static/company-logo.png",
+                b"pages/statistics-filter/index": "pages/statistics-filter/index.css",
+            }
+            for reference, resource in required.items():
+                if reference in app_service:
+                    check("resources." + resource,
+                          resource in packaged_files and archive.getinfo(prefix + resource).file_size > 0,
+                          {"path": prefix + resource})
+        if exported_www is not None:
+            expected_files = {file.relative_to(exported_www).as_posix(): file
+                              for file in exported_www.rglob("*") if file.is_file()}
+            missing = sorted(expected_files.keys() - packaged_files)
+            extra = sorted(packaged_files - expected_files.keys())
+            different = sorted(name for name in expected_files.keys() & packaged_files
+                               if expected_files[name].read_bytes() != read(prefix + name))
+            check("resources.matchExport", not (missing or extra or different),
+                  {"expectedCount": len(expected_files), "missing": missing, "extra": extra, "different": different})
+        report["resources"] = {"appId": APP_ID, "wwwPrefix": prefix, "wwwEntryCount": len(packaged_files)}
 
         dex_names = sorted(name for name in names if re.fullmatch(r"classes(?:[0-9]+)?\.dex", name))
         check("dex.present", "classes.dex" in dex_names, dex_names)
@@ -349,7 +441,12 @@ def verify(apk, sdk, report, required_abis, package_name=PACKAGE):
             all_strings.update(parsed["strings"])
             summaries.append({"entry": name, "version": parsed["version"], **parsed["counts"]})
         report["dex"] = {"files": summaries, "requiredClassEvidence": {}}
-        for descriptor, required_methods in EXPECTED_CLASSES.items():
+        expected_classes = dict(EXPECTED_CLASSES)
+        if certificate_sha256:
+            expected_classes.update(UPDATE_CLASSES)
+            bridge = "Luts/sdk/modules/deqinHost/IndexKt;"
+            expected_classes[bridge] = expected_classes[bridge] | {"appUpdateByJs", "appUpdateActivityByJs"}
+        for descriptor, required_methods in expected_classes.items():
             found = all_classes.get(descriptor)
             defined = {item["name"] for item in found["methods"] if item["hasCode"]} if found else set()
             check("dex.class." + descriptor, found is not None and required_methods <= defined, {"defined": found is not None, "missingDefinedMethods": sorted(required_methods - defined)})
@@ -444,6 +541,17 @@ def self_test():
         assert elf_matches(header, abi)
         assert not any(elf_matches(header, other) for other in ABI_ELF if other != abi)
         tests += 1
+    entry = (b'profile:"production",apiBaseUrl:"https://meizhi.deqin.info/prod-api",'
+             b'baseUrl:"https://meizhi.deqin.info/prod-api",publicKey:"-----BEGIN PUBLIC KEY-----'
+             b'\\nYQ==\\n-----END PUBLIC KEY-----",runtimeTag:"5.0",nativeFingerprint:"' + b"b" * 64 + b'"')
+    info = dict(schemaVersion=1, environment="production", runtimeTag="5.0", sourceRef="a" * 64,
+                nativeFingerprint="b" * 64, entrySha256=hashlib.sha256(entry).hexdigest(), updatePublicKeySha256=hashlib.sha256(b"a").hexdigest())
+    assert valid_info(info, entry)
+    tests += 1
+    for change in [dict(schemaVersion=True), dict(environment="dev"), dict(runtimeTag="4.0"), dict(sourceRef=""),
+                   dict(nativeFingerprint="a" * 64), dict(entrySha256="b" * 64), dict(updatePublicKeySha256="c" * 64), dict(localPath="forbidden")]:
+        assert not valid_info({**info, **change}, entry)
+        tests += 1
     print(json.dumps({"selfTestsPassed": tests, "scope": "Argument and synthetic binary table parser checks only", "apkVerified": False}))
 
 
@@ -451,13 +559,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apk", type=Path)
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--www", type=Path, help="Compare all business resources with this HBuilderX export (unpackage/resources/<AppID>/www).")
     parser.add_argument("--package-name", type=android_package_name, default=PACKAGE, help="Expected Android application ID; defaults to com.deqin.inout. Native class, resource, signature and ABI checks remain unchanged.")
     parser.add_argument("--sdk", type=Path, default=Path(os.environ.get("ANDROID_HOME", str(Path.home() / "AppData/Local/Android/Sdk"))))
+    parser.add_argument("--build-tools", default="35.0.0")
+    parser.add_argument("--certificate-sha256")
+    parser.add_argument("--release-info", type=Path, help="Expected build metadata from this isolated build.")
+    parser.add_argument("--version-code", type=int)
+    parser.add_argument("--version-name")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--required-abi", action="append", nargs="+", choices=sorted(ABI_ELF), help="Required native architectures; defaults to arm64-v8a. Space-separated or repeat this flag.")
     args = parser.parse_args()
     if args.self_test:
-        require(args.apk is None and args.report is None, "Self-test cannot produce an APK verification report")
+        require(args.apk is None and args.report is None and args.www is None, "Self-test cannot produce an APK verification report")
         self_test()
         return 0
     if args.apk is None or args.report is None:
@@ -472,11 +586,16 @@ def main():
                   "Does not connect to backend, MinIO, MQTT, PLC or printer, and does not prove physical printing.",
                   "Strict unobfuscated class profile: missing/renamed/optimized classes fail; mappings require separate review rather than a guessed pass.",
                   "DEX041 containers/compact DEX are rejected explicitly; parser inspects tables/definitions, not full bytecode correctness.",
-                  "Signature verification proves cryptographic integrity with the included certificate; expected owner-certificate identity still requires independent fingerprint confirmation.",
+                  "Owner identity depends on the supplied SHA-256 fingerprint." if args.certificate_sha256 else
+                  "No owner-certificate fingerprint supplied. Only embedded signature integrity was checked.",
               ]}
     try:
         require(apk.is_file() and apk.suffix.lower() == ".apk", "Provide an existing actual .apk file")
-        verify(apk, args.sdk.resolve(), report, required_abis, args.package_name)
+        exported_www = args.www.resolve() if args.www is not None else None
+        require(exported_www is None or (exported_www / "manifest.json").is_file()
+                and (exported_www / "app-service.js").is_file(), "Provide the exported HBuilderX www directory")
+        verify(apk, args.sdk.resolve(), report, required_abis, args.package_name, exported_www,
+               args.build_tools, args.certificate_sha256, args.version_code, args.version_name, args.release_info)
         report["staticApkVerified"] = bool(report["checks"]) and all(check["passed"] for check in report["checks"])
     except Exception as error:
         report["fatalError"] = str(error)

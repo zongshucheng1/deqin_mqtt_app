@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import MemberWarehouseAccess from "../../components/MemberWarehouseAccess.vue";
+import MemberDryerBinding from "../../components/MemberDryerBinding.vue";
 import { ref, computed, watch } from "vue";
 import AppShell from "../../components/AppShell.vue";
 import AsyncState from "../../components/AsyncState.vue";
@@ -9,6 +11,7 @@ import type { Member, PlatformRoleOption } from "../../domain/types";
 import { canBindMemberTarget, canChangeMemberStatus, platformRoleText } from "../../domain/authorization";
 import { ApiError } from "../../services/http";
 import { useUnsavedExit, useGuardedBack } from "../../composables/unsaved";
+const accessMember=ref("");
 const session = useSession(),
   members = ref<Member[]>([]),
   dialog = ref<"add" | "profile" | "password" | "">(""),
@@ -320,7 +323,12 @@ async function toggle(member: Member) {
               : platformRoleText(member.roleNames)
           }}</text></view
         ><view class="record-meta">账号 {{ member.username }}</view
-        ><view v-if="member.phoneNumber" class="record-meta">手机号 {{ member.phoneNumber }}</view
+        ><button v-if="session.context?.capabilities.factoryManage && member.status==='0' && !member.protectedSuperAdmin" class="link" @click="accessMember=accessMember===member.id?'':member.id">{{accessMember===member.id?'收起岗位及授权':'岗位及仓库授权'}}</button><MemberWarehouseAccess v-if="accessMember===member.id" :member="member"/>
+        <MemberDryerBinding
+          v-if="session.context?.capabilities.factoryManage && !member.protectedSuperAdmin && member.userId !== session.context.userId"
+          :member="member"
+        />
+        <view v-if="member.phoneNumber" class="record-meta">手机号 {{ member.phoneNumber }}</view
         ><view v-if="member.email" class="record-meta">邮箱 {{ member.email }}</view
         ><view v-if="member.accountEditReason && !canEdit(member, 'profile') && !canEdit(member, 'password')" class="subtext">{{ member.accountEditReason }}</view
         ><view v-if="member.statusEditReason && !canChangeStatus(member)" class="subtext">{{ member.statusEditReason }}</view
@@ -477,3 +485,10 @@ async function toggle(member: Member) {
     ></AppShell
   >
 </template>
+<style scoped>
+.modal-mask .modal {
+  box-sizing: border-box;
+  max-height: calc(100vh - 44px);
+  overflow-y: auto;
+}
+</style>

@@ -4,11 +4,10 @@ import { ref, computed, onMounted, onUnmounted } from "vue";
 import { onBackPress } from "@dcloudio/uni-app";
 import { request } from "../../services/http";
 import {
+  backendAddressInfo,
   deployment,
   currentDeploymentIdentity,
   deploymentStartupError,
-  localServiceInfo,
-  changeLocalServiceAddress,
 } from "../../services/deployment";
 import { discoveredTenants, type LoginTenant } from "../../domain/tenants";
 import { useSession } from "../../stores/session";
@@ -16,16 +15,9 @@ import { errorText } from "../../composables/page";
 import { useUnsavedExit } from "../../composables/unsaved";
 import { sessionToken } from "../../services/session-token";
 import { loginBackHandler } from "../../domain/login-back";
-const localService = ref(localServiceInfo());
-const defaultServerAddress = computed(() =>
-  localService.value?.defaultApiBaseUrl.replace(/^http:\/\//, "") || "",
-);
-const serverDialog = ref(false),
-  serverAddress = ref(""),
-  serverError = ref("");
-let logoClicks = 0,
-  logoClickStartedAt = 0,
-  tenantsGeneration = 0,
+import { beforeLogin, startingUpdate } from "../../services/app-update";
+import { installationLocked } from "../../services/update-gate";
+let tenantsGeneration = 0,
   captchaGeneration = 0;
 const username = ref(""),
   password = ref(""),
@@ -43,6 +35,33 @@ const username = ref(""),
   tenantId = ref(""),
   tenantsLoading = ref(false),
   tenantsError = ref("");
+const addressDialogOpen = ref(false);
+const addressDraft = ref("");
+const addressError = ref("");
+let logoTaps: number[] = [];
+function tapLogo() {
+  if (busy.value || addressDialogOpen.value) return;
+  const now = Date.now();
+  logoTaps = logoTaps.filter(time => now - time <= 900);
+  logoTaps.push(now);
+  if (logoTaps.length < 3) return;
+  logoTaps = [];
+  try {
+    addressDraft.value = backendAddressInfo().apiBaseUrl;
+    addressError.value = "";
+    addressDialogOpen.value = true;
+  } catch (e) {
+    error.value = errorText(e);
+  }
+}
+function saveAddress() {
+  try {
+    useSession().switchBackendAddress(addressDraft.value);
+    addressDialogOpen.value = false;
+  } catch (e) {
+    addressError.value = errorText(e);
+  }
+}
 const dirty = computed(
   () => !!username.value || !!password.value || !!code.value,
 );
@@ -59,70 +78,24 @@ const selectedCompany = computed(
 const enterpriseSelectionKey = () =>
   "dq.companySelection:" + currentDeploymentIdentity();
 const handleLoginBack = loginBackHandler({
-    busy: () => busy.value,
-    hasInput: () => dirty.value && !exit.accepted,
-    allowExit: () => exit.allowLeave(),
-    exit: () => {
-      if (getCurrentPages().length > 1) uni.navigateBack();
-      // #ifdef APP-PLUS
-      else (globalThis as any).plus?.runtime?.quit();
-      // #endif
-    },
-  });
+  busy: () => busy.value,
+  hasInput: () => dirty.value && !exit.accepted,
+  allowExit: () => exit.allowLeave(),
+  exit: () => {
+    if (getCurrentPages().length > 1) uni.navigateBack();
+    // #ifdef APP-PLUS
+    else (globalThis as any).plus?.runtime?.quit();
+    // #endif
+  },
+});
 onBackPress(() => {
-  if (serverDialog.value) {
-    serverDialog.value = false;
+  if (installationLocked.value) return true;
+  if (addressDialogOpen.value) {
+    addressDialogOpen.value = false;
     return true;
   }
   return handleLoginBack();
 });
-function tapBrand() {
-  if (!localService.value || busy.value || serverDialog.value) {
-    logoClicks = 0;
-    return;
-  }
-  const now = Date.now();
-  if (!logoClicks || now - logoClickStartedAt > 2000) {
-    logoClicks = 0;
-    logoClickStartedAt = now;
-  }
-  if (++logoClicks < 3) return;
-  logoClicks = 0;
-  serverAddress.value = localService.value.apiBaseUrl;
-  serverError.value = "";
-  serverDialog.value = true;
-}
-async function saveServerAddress() {
-  if (busy.value || !serverDialog.value) return;
-  serverError.value = "";
-  try {
-    changeLocalServiceAddress(serverAddress.value);
-  } catch (e) {
-    serverError.value = errorText(e);
-    return;
-  }
-  // Invalidate both requests before clearing loading flags or starting new ones.
-  tenantsGeneration++;
-  captchaGeneration++;
-  tenantsLoading.value = false;
-  captchaLoading.value = false;
-  tenants.value = [];
-  tenantId.value = "";
-  tenantsError.value = "";
-  code.value = "";
-  uuid.value = "";
-  captchaImage.value = "";
-  captchaEnabled.value = false;
-  captchaReady.value = false;
-  captchaError.value = "";
-  password.value = "";
-  error.value = "";
-  secureError.value = "";
-  useSession().$reset();
-  localService.value = localServiceInfo();
-  serverDialog.value = false;
-  await reloadLogin();
-}
 onUnmounted(() => {
   tenantsGeneration++;
   captchaGeneration++;
@@ -205,7 +178,7 @@ async function reloadLogin() {
   await Promise.all([loadTenants(), captcha()]);
 }
 async function login() {
-  if (busy.value || serverDialog.value || tenantsLoading.value || captchaLoading.value) return;
+  if (addressDialogOpen.value || busy.value || tenantsLoading.value || captchaLoading.value) return;
   error.value = "";
   if (!captchaReady.value) {
     await captcha();
@@ -230,7 +203,7 @@ async function login() {
   const selectedTenantId = tenantId.value;
   busy.value = true;
   try {
-    const result = await request<{ access_token: string; expire_in?: number }>(
+    const result = await request<{ access_token: string }>(
       "/auth/login",
       {
         method: "POST",
@@ -247,17 +220,15 @@ async function login() {
       },
     );
     if (!result.access_token) throw new Error("服务器未返回有效会话");
+    const session = useSession();
+    session.clearWorkstation();
     sessionToken.set(result.access_token);
     secureError.value = "";
-    uni.setStorageSync(
-      "dq.tokenExpiresAt",
-      result.expire_in ? Date.now() + Number(result.expire_in) * 1000 : 0,
-    );
-    await useSession().load();
+    await session.load();
     uni.setStorageSync(enterpriseSelectionKey(), selectedTenantId);
     password.value = "";
     exit.saved();
-    uni.reLaunch({ url: "/pages/home/index" });
+    uni.reLaunch({ url: session.workspacePath() });
   } catch (e) {
     error.value = errorText(e);
     await captcha();
@@ -266,6 +237,8 @@ async function login() {
   }
 }
 onMounted(async () => {
+  await beforeLogin();
+  if (installationLocked.value) return;
   if (deploymentStartupError()) {
     secureError.value = deploymentStartupError();
     return;
@@ -274,8 +247,9 @@ onMounted(async () => {
     if (sessionToken.get()) {
       busy.value = true;
       try {
-        await useSession().load();
-        uni.reLaunch({ url: "/pages/home/index" });
+        const session = useSession();
+        await session.load();
+        uni.reLaunch({ url: session.workspacePath() });
         return;
       } catch (e) {
         error.value = errorText(e);
@@ -290,21 +264,21 @@ onMounted(async () => {
 });
 </script>
 <template>
-  <view class="login">
+  <view v-if="startingUpdate || installationLocked" class="login signin-page" role="status">
+    正在核对已下载的更新…
+  </view>
+  <view v-else class="login signin-page">
     <view class="brand">
-      <view class="brand-mark" @click="tapBrand">
-        <text class="login-logo-text">LOGO</text>
-      </view>
+      <button class="brand-mark" aria-label="登录页 Logo" :disabled="busy" @click="tapLogo">
+        <image src="/static/company-logo.png" class="signin-logo" mode="aspectFit" />
+      </button>
       <view>
-        <view class="brand-title">**木业集团</view>
-        <view class="brand-en">PRODUCTION OS</view>
+        <view class="brand-title">德勤智造</view>
+        <view class="brand-en">MOM生产运营管理系统</view>
       </view>
     </view>
-    <view class="login-title">MOM生成运行管理系统</view>
-    <view v-if="localService" class="local-service-info">
-      <view class="local-service-label">本地服务版</view>
-      <text class="local-service-address" selectable>连接地址：{{ localService.apiBaseUrl }}</text>
-    </view>
+    <view class="signin-card">
+    <view class="login-title">登录</view>
     <view v-if="tenantsLoading" class="subtext enterprise-loading" role="status"
       >正在加载企业信息…</view
     >
@@ -332,9 +306,7 @@ onMounted(async () => {
         >
       </picker>
     </view>
-    <view v-else-if="tenants.length === 1" class="subtext enterprise-name">{{
-      selectedCompany
-    }}</view>
+    <view v-else-if="tenants.length === 1" class="field enterprise-field"><text class="field-label">所属企业</text><view class="input-box">{{ selectedCompany }}</view></view>
     <view class="field"
       ><text class="field-label">登录账号 <text class="required">*</text></text
       ><view class="input-box"
@@ -380,99 +352,43 @@ onMounted(async () => {
       :loading="busy"
       @click="login"
     >
-      <text>{{ busy ? "正在登录" : "进入工作台" }}</text>
-      <AppArrow v-if="!busy" direction="right" variant="plain" color="#023145" />
+      <text>{{ busy ? "正在登录" : "登录" }}</text>
     </button>
-    <view class="subtext login-account-help">使用企业平台授权账号登录</view>
-    <view class="login-foot"
-      >山东德勤智能设备有限公司<br />DEQIN INTELLIGENT EQUIPMENT</view
-    >
-    <view v-if="serverDialog" class="modal-mask server-config-mask">
-      <view class="modal server-config" role="dialog" aria-modal="true" aria-label="本地服务连接设置">
-        <view class="modal-title">本地服务连接设置</view>
-        <view class="field">
-          <text class="field-label">后端服务地址</text>
+    </view>
+    <view v-if="addressDialogOpen" class="modal-mask" @click="addressDialogOpen = false">
+      <view class="modal" role="dialog" aria-modal="true" aria-label="切换后端地址" @click.stop>
+        <view class="modal-title">切换后端地址</view>
+        <view class="field" :class="{ invalid: addressError }">
+          <text class="field-label">后端 IP 或服务地址</text>
           <view class="input-box">
-            <input
-              v-model="serverAddress"
-              aria-label="后端服务地址"
-              maxlength="128"
-              :focus="true"
-              :placeholder="defaultServerAddress"
-              placeholder-style="color:#739bb0"
-              confirm-type="done"
-              @confirm="saveServerAddress"
-            />
+            <input v-model="addressDraft" aria-label="后端地址" maxlength="512"
+              placeholder="例如 192.168.1.20:8080" placeholder-style="color:#739bb0"
+              confirm-type="done" @input="addressError = ''" @confirm="saveAddress" />
           </view>
+          <view v-if="addressError" class="error-text" role="alert">{{ addressError }}</view>
         </view>
-        <view class="subtext server-config-help">默认地址：{{ defaultServerAddress }}，可省略 http://。手机与电脑需在同一局域网。</view>
-        <view class="subtext server-config-help">保存后将重新加载企业和验证码，请重新输入密码登录。</view>
-        <view v-if="serverError" class="error-box" role="alert">{{ serverError }}</view>
-        <view class="row server-config-actions">
-          <button class="secondary" @click="serverDialog = false">取消</button>
-          <button class="primary" @click="saveServerAddress">保存地址</button>
+        <view class="subtext">只填 IP 时使用 8080 端口。所选地址保存在本机，退出登录或重启后仍会使用。</view>
+        <view class="button-row address-actions">
+          <button class="secondary" @click="addressDialogOpen = false">取消</button>
+          <button class="primary" @click="saveAddress">保存</button>
         </view>
       </view>
     </view>
   </view>
 </template>
 <style scoped>
-.login-logo-text {
-  font-size: 13px;
-  font-style: normal;
-  letter-spacing: 0.25px;
-  transform: skewX(5deg);
-}
-.local-service-info {
-  margin: -8px 0 22px;
-  padding: 10px 12px;
-  border: 1px solid #bd9542;
-  border-radius: 8px;
-  background: #493b20;
-  color: #ffe0a0;
-}
-.local-service-label {
-  font-size: 14px;
-  font-weight: 600;
-}
-.local-service-address {
-  display: block;
-  margin-top: 4px;
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-.enterprise-loading,
-.enterprise-name {
-  margin-bottom: 22px;
-}
-.login-account-help {
-  margin-top: 18px;
-}
-.captcha-image {
-  width: 110px;
-  height: 44px;
-  background: white;
-  border-radius: 8px;
-}
-.server-config-mask {
-  z-index: 1000;
-}
-.server-config {
-  width: 100%;
-  max-width: 420px;
-  box-sizing: border-box;
-  max-height: 85vh;
-  overflow-y: auto;
-}
-.server-config-help {
-  margin-top: 10px;
-  overflow-wrap: anywhere;
-}
-.server-config-actions {
-  margin-top: 22px;
-}
-.server-config-actions button {
-  flex: 1;
-  margin: 0;
-}
+.signin-page { display:flex; flex-direction:column; justify-content:center; gap:28px; background:#02182b; padding-left:26px; padding-right:26px; }
+.signin-page .brand { display:flex; flex-direction:column; align-items:center; text-align:center; gap:16px; margin:0; }
+.signin-page .brand-mark { padding:0; width:92px; height:92px; border-radius:16px; overflow:hidden; margin:0; background:transparent; transform:none; touch-action:manipulation; }
+.signin-logo { width:100%; height:100%; display:block; }
+.signin-page .brand-title { font-size:25px; font-weight:700; letter-spacing:0; }
+.signin-page .brand-en { color:#a9c7d8; font-size:13px; letter-spacing:0; margin:4px 0 0; }
+.signin-card { background:#062c43; border:1px solid #22556d; border-radius:16px; padding:17px; }
+.signin-card .login-title { margin:0 0 15px; font-size:17px; }
+.signin-card .field { margin-bottom:12px; }
+.signin-card .input-box { background:#0a3147; border:1px solid #24576e; border-radius:10px; min-height:40px; }
+.signin-card .primary { margin-top:8px; width:100%; }
+.address-actions { margin-bottom:0; }
+.enterprise-loading { margin-bottom:15px; }
+.captcha-image { width:110px; height:44px; background:white; border-radius:8px; }
 </style>

@@ -28,7 +28,7 @@ onLoad((q) => {
 });
 onShow(() => {
   exit.reset();
-  detail.value?.refresh();
+  if (!dirty.value && !busy.value) detail.value?.refresh();
 });
 </script>
 <template>

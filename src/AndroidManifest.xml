@@ -2,6 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
           xmlns:tools="http://schemas.android.com/tools"
           package="com.deqin.inout">
-    <!-- Actual IPP LAN printers use HTTP. API/OSS transports independently enforce HTTPS. -->
+    <!-- Private LAN backends and IPP printers use HTTP. The default production API uses HTTPS. -->
     <application android:usesCleartextTraffic="true" tools:replace="android:usesCleartextTraffic" />
 </manifest>

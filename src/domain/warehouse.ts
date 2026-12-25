@@ -1,4 +1,4 @@
-import type { Warehouse, QuantitySource } from "./types";
+import type { MaterialOrigin, Warehouse, QuantitySource, RecordItem } from "./types";
 export const warehouses: {
   code: Warehouse;
   name: string;
@@ -7,8 +7,8 @@ export const warehouses: {
   icon: string;
 }[] = [
   { code: "RAW_WOOD", name: "原木库", short: "原木", unit: "根", icon: "木" },
-  { code: "PEELING", name: "旋切库", short: "旋切", unit: "张", icon: "板" },
-  { code: "DRYING", name: "烘干库", short: "烘干", unit: "张", icon: "热" },
+  { code: "PEELING", name: "旋切半成品库", short: "旋切", unit: "张", icon: "板" },
+  { code: "DRYING", name: "烘干成品库", short: "烘干", unit: "张", icon: "热" },
   { code: "WOOD_CORE", name: "木芯库", short: "木芯", unit: "根", icon: "芯" },
   { code: "WHITE_BARK", name: "白皮库", short: "白皮", unit: "吨", icon: "皮" },
 ];
@@ -17,6 +17,31 @@ export function warehouse(code: Warehouse) {
 }
 export function isWarehouse(v: unknown): v is Warehouse {
   return warehouses.some((w) => w.code === v);
+}
+export function supportsProductionDevice(warehouse: Warehouse | "" | undefined, deviceType: Warehouse) {
+  return warehouse === deviceType || ((warehouse === "WOOD_CORE" || warehouse === "WHITE_BARK") && deviceType === "PEELING");
+}
+export function isBoard(warehouseType: Warehouse): boolean {
+  return warehouseType === "PEELING" || warehouseType === "DRYING";
+}
+export const requiresDevice = isBoard;
+export const originLabels: Record<MaterialOrigin, string> = {
+  PRODUCTION: "本厂生产",
+  PURCHASE: "外购",
+  GENERAL: "普通入库",
+};
+export function originLabel(origin: unknown) {
+  return isMaterialOrigin(origin) ? originLabels[origin] : "";
+}
+export function isMaterialOrigin(value: unknown): value is MaterialOrigin {
+  return value === "PRODUCTION" || value === "PURCHASE" || value === "GENERAL";
+}
+export const originOptions = [
+  { value: "" as const, label: "全部物料来源" },
+  ...Object.entries(originLabels).map(([value, label]) => ({ value: value as MaterialOrigin, label })),
+];
+export function labelRetiredAfterOutbound(batch: Pick<RecordItem, "warehouseType" | "stockStatus">): boolean {
+  return batch.stockStatus === "OUTBOUND" && (batch.warehouseType === "RAW_WOOD" || batch.warehouseType === "PEELING");
 }
 export const sourceLabels: Record<QuantitySource, string> = {
   APP_INPUT: "人工录入",

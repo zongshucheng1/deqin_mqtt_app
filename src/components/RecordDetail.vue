@@ -1,13 +1,21 @@
 <script setup lang="ts">
 import { ref, computed, toRef, watch, onUnmounted } from "vue";
+import { mandatoryUpdate } from "../services/update-gate";
+import RecordSupplement, { createSupplementDraft, hasSupplementInput } from "./RecordSupplement.vue";
+import StorageAreaMove from "./StorageAreaMove.vue";
+import HelpButton from "./HelpButton.vue";
+import PrintHelp from "./PrintHelp.vue";
+import { useUpstreamScan } from "../composables/upstream-scan";
 import AsyncState from "./AsyncState.vue";
 import type { RecordItem, Label, PrintJob } from "../domain/types";
 import {
   warehouse,
+  originLabel,
   sourceLabels,
+  labelRetiredAfterOutbound,
 } from "../domain/warehouse";
-import { isWindowsQueueAccepted, printStatusText, printSubmissionText, printQueueObservationText, printNeedsAttention } from "../domain/print-display";
-import { tallyDiameters } from "../domain/forms";
+import { hasPrintHelp, isWindowsQueueAccepted, printStatusText, printSubmissionText, printQueueObservationText, printQueueNoticeClass } from "../domain/print-display";
+import { tallyDiameters, voidReasonError } from "../domain/forms";
 import {
   recordDetailFields,
   detailValue,
@@ -21,6 +29,7 @@ import {
   factoryTimeZone,
 } from "../domain/format";
 import { api } from "../services/api";
+import { gpCopyBlocked } from "../services/print-actions";
 import { ApiError } from "../services/http";
 import {
   pendingWrites,
@@ -30,12 +39,8 @@ import {
 import { requireSession, useSession } from "../stores/session";
 import { go, confirm, toast, errorText } from "../composables/page";
 import { useUnsavedExit } from "../composables/unsaved";
-import {
-  loadPrintAgentCapabilities,
-  serverManagesWarehouse,
-} from "../services/inbound-print";
-const props = defineProps<{ recordId: string; embedded?: boolean; active?: boolean }>();
-const emit = defineEmits<{ (e: "deleted", id: string): void }>();
+const props = defineProps<{ recordId: string; embedded?: boolean; active?: boolean; readOnlyRecord?: RecordItem }>();
+const emit = defineEmits<{ (e: "voided", id: string): void }>();
 const id = toRef(props, "recordId"),
   record = ref<RecordItem>(),
   label = ref<Label | null>(),
@@ -43,51 +48,55 @@ const id = toRef(props, "recordId"),
   cloudPrint = ref<PrintJob>(),
   cloudPrintError = ref(""),
   printJobsLoaded = ref(false),
-  serverManaged = ref(false),
-  routeError = ref(""),
   recordScope = ref(""),
   recordTimezone = ref<string>(),
   operationError = ref(""),
   pendingLabelPrint = ref<PendingWrite>(),
   busy = ref(false),
-  deleteDialog = ref(false),
+  voidDialog = ref(false),
   reason = ref(""),
   session = useSession();
-const dirty = computed(() => deleteDialog.value && !!reason.value);
+const canPrint = computed(() => {
+  const current = record.value;
+  return !props.readOnlyRecord && !!current && session.printTypes.includes(current.warehouseType) &&
+    (!current.warehouseId || session.locations.some(w => w.id === current.warehouseId && w.actions?.includes("PRINT")));
+});
+const voidMode = ref<"DIRECT" | "REQUEST" | "NONE">("NONE");
+const canVoid = computed(() => !props.readOnlyRecord && !!record.value && !record.value.voidFlag &&
+  (voidMode.value === "DIRECT" || voidMode.value === "REQUEST"));
+const supplementDraft = ref<ReturnType<typeof createSupplementDraft>>();
+const supplement = ref<{ busy: boolean }>();
+const supplementDirty = computed(() => hasSupplementInput(supplementDraft.value));
+const voidDirty = computed(() => voidDialog.value && !!reason.value);
+const dirty = computed(() => voidDirty.value || supplementDirty.value);
+const editingBusy = computed(() => busy.value || !!supplement.value?.busy);
 const visibleRecord = computed(
   () =>
     !!record.value &&
     !!recordScope.value &&
     recordScope.value === session.currentScope(),
 );
-const canQueue = computed(
-  () =>
-    visibleRecord.value &&
-    !busy.value &&
-    !loading.value &&
-    !labelError.value &&
-    !pendingLabelPrint.value &&
-    !record.value?.voidFlag &&
-    printJobsLoaded.value &&
-    !cloudPrint.value &&
-    !cloudPrintError.value &&
-    label.value?.status === "READY" &&
-    label.value.templateCode === "PC_80",
-);
 const generatePrintBlockReason = computed(() => {
   if (!visibleRecord.value || loading.value) return "正在读取批次与标签状态";
   if (!session.worker) return "当前账号没有本工厂作业权限";
   if (record.value?.voidFlag) return "已作废批次不能生成打印标签";
+  if (record.value && labelRetiredAfterOutbound(record.value)) return "该批次已出库，标签已停止打印";
   if (label.value === undefined || labelError.value)
     return "标签状态尚未读取成功，请刷新后再生成";
   if (!printJobsLoaded.value || cloudPrintError.value)
     return "打印任务尚未读取成功，请刷新后再生成";
   const job = cloudPrint.value;
   if (!job) return "";
+  if (!session.manager || !session.can("inout:print:reprint") ||
+      !session.locations.some(w => w.id === record.value?.warehouseId && w.actions?.includes("REPRINT")))
+    return "当前账号没有本实体仓的补打权限";
   if (job.executionMode !== "PC_AGENT")
     return "请先在原打印设备核对历史任务，再安排电脑打印";
   if (job.status === "UNKNOWN" && job.verificationResult !== "NOT_PRINTED")
     return "原打印结果尚不明确，请先核对原任务";
+  if (job.protocol === "GPRINTER_TSPL" && job.status === "UNKNOWN")
+    return "已核验缺印，请在打印中心从原任务明确补打缺少的份数";
+  if (gpCopyBlocked(job)) return "佳博打印机仍在处理原任务，请等待打印机确认";
   // A submitted PC job can remain SUBMITTED after the paper is printed. This
   // explicit new-version action creates an extra copy without changing its evidence.
   if (!["SUBMITTED", "COMPLETED", "CANCELLED", "FAILED", "UNKNOWN"].includes(job.status))
@@ -101,28 +110,80 @@ function syncPendingLabelPrint() {
       pending.operation === "label-print:" + id.value,
   );
 }
-function recordTime(value?: string | number) {
+function recordTime(value?: string | number, format?: "YYYY/MM/DD HH:mm" | "YYYY/MM/DD HH:mm:ss") {
   if (value == null) return "未提供";
   // The timezone was validated with this exact factory response, not a transient global login state.
   return recordTimezone.value
-    ? timeText(value, recordTimezone.value)
+    ? timeText(value, recordTimezone.value, format)
     : "工厂时区尚未读取";
 }
-const exit = useUnsavedExit(dirty, busy, { route: false });
+const exit = useUnsavedExit(voidDirty, editingBusy, { route: false });
 async function closeEditing() {
   if (!(await exit.allowLeave())) return;
-  deleteDialog.value = false;
+  voidDialog.value = false;
   reason.value = "";
   exit.reset();
 }
 const loading = ref(false),
   error = ref("");
+let supplementIdentity = "";
+function canSupplement(item: RecordItem) {
+  return !props.readOnlyRecord && !item.voidFlag && !session.statisticsOnly &&
+    ["PEELING", "DRYING"].includes(item.warehouseType) &&
+    ((session.manager && String(item.detail.dutyReviewRequired) === "true") || session.locations.some(w => w.id === item.warehouseId && w.warehouseType === item.warehouseType && w.actions?.includes("IN")));
+}
+const supplementScan = useUpstreamScan(() => {
+  const item = record.value, draft = supplementDraft.value;
+  if (!item || !draft?.open || loading.value || error.value || !visibleRecord.value ||
+      props.active === false || item.id !== id.value || !canSupplement(item) ||
+      !["PEELING", "DRYING"].includes(item.warehouseType) || item.detail.materialOrigin === "PURCHASE" || item.detail.upstreamRecordId) return;
+  return { scope: recordScope.value, warehouse: item.warehouseType, deviceId: String(item.detail.deviceId || ""), draft };
+}, api.resolveUpstream, value => { if (supplementDraft.value) supplementDraft.value.upstream = value; });
+function discardSupplement() {
+  supplementScan.cancel();
+  supplementDraft.value = undefined;
+  supplementIdentity = "";
+}
+const leaveSupplement = useUnsavedExit(supplementDirty, editingBusy, { route: false });
+async function openVoid() {
+  const row = record.value, scope = recordScope.value;
+  if (!row || !canVoid.value || !(await leaveSupplement.allowLeave())) return;
+  leaveSupplement.reset();
+  if (scope !== session.currentScope() || row !== record.value || !canVoid.value) return;
+  if (supplementDirty.value) {
+    discardSupplement();
+    prepareSupplement(row, scope);
+  }
+  voidDialog.value = true;
+  reason.value = "";
+  operationError.value = "";
+  exit.reset();
+}
+function prepareSupplement(item: RecordItem, scope: string) {
+  if (!canSupplement(item)) { discardSupplement(); return; }
+  const key = JSON.stringify([scope, item.id, item.version, item.warehouseId, item.warehouseType, item.detail.deviceId, session.manager]);
+  if (key !== supplementIdentity) {
+    supplementScan.cancel();
+    supplementDraft.value = createSupplementDraft();
+    supplementIdentity = key;
+  } else if (item.detail.upstreamRecordId && supplementDraft.value) {
+    supplementScan.cancel();
+    supplementDraft.value.upstream = "";
+  }
+}
+function supplementSaved() {
+  discardSupplement();
+  void refresh();
+}
+watch(() => session.ready && !!record.value && (!visibleRecord.value || !canSupplement(record.value)), denied => {
+  if (denied) discardSupplement();
+});
 let generation = 0;
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
 let statusReadRunning = false, statusGeneration = 0, statusReadFailures = 0, disposed = false;
 const canRefreshStatus = computed(() =>
-  props.active !== false && visibleRecord.value && !!id.value &&
-  !loading.value && !busy.value && !deleteDialog.value && !record.value?.voidFlag,
+  canPrint.value && props.active !== false && visibleRecord.value && !!id.value &&
+  !loading.value && !busy.value && !voidDialog.value && !record.value?.voidFlag,
 );
 function stopStatusRefresh() {
   statusGeneration++;
@@ -191,20 +252,29 @@ async function refresh() {
   loading.value = true;
   error.value = "";
   operationError.value = "";
+  voidMode.value = "NONE";
   labelError.value = "";
   cloudPrint.value = undefined;
   cloudPrintError.value = "";
   printJobsLoaded.value = false;
-  serverManaged.value = false;
-  routeError.value = "";
   record.value = undefined;
   label.value = undefined;
   recordScope.value = "";
   recordTimezone.value = undefined;
-  deleteDialog.value = false;
+  voidDialog.value = false;
+  reason.value = "";
   try {
     if (!requestedId) throw new Error("缺少批次编号");
-    if (!(await requireSession())) return;
+    if (props.readOnlyRecord) {
+      recordScope.value = session.currentScope();
+      recordTimezone.value = factoryTimeZone(session.factory?.timezone);
+      record.value = props.readOnlyRecord;
+      return;
+    }
+    if (!(await requireSession())) {
+      if (ticket === generation) discardSupplement();
+      return;
+    }
     const scope = session.currentScope(),
       factoryId = session.factoryId;
     syncPendingLabelPrint();
@@ -215,11 +285,19 @@ async function refresh() {
       requestedId === id.value;
     const data = await api.record(requestedId);
     if (!current()) return;
+    if (!session.warehouseTypes.includes(data.warehouseType)) throw new Error("该批次不属于当前授权仓库");
     if (data.factoryId !== factoryId)
       throw new Error("批次所属工厂与当前工厂不一致，请重新读取");
     recordScope.value = scope;
     recordTimezone.value = timezone;
     record.value = data;
+    prepareSupplement(data, scope);
+    if (!session.statisticsOnly && !data.voidFlag && session.locations.some(w => w.id === data.warehouseId && w.actions?.includes("VOID_IN"))) {
+      const eligible = await api.voidEligibility(data.id);
+      if (!current()) return;
+      voidMode.value = eligible.mode;
+    }
+    if (!canPrint.value) return;
     try {
       const currentLabel = await api.latestLabel(requestedId);
       if (current()) label.value = currentLabel;
@@ -239,24 +317,16 @@ async function refresh() {
     } catch (e) {
       if (current()) cloudPrintError.value = errorText(e);
     }
-    if (!current()) return;
-    try {
-      const capabilities = await loadPrintAgentCapabilities();
-      if (current())
-        serverManaged.value = serverManagesWarehouse(
-          capabilities,
-          data.warehouseType,
-        );
-    } catch (e) {
-      if (current()) routeError.value = errorText(e);
-    }
   } catch (e) {
-    if (ticket === generation) error.value = errorText(e);
+    if (ticket === generation) { discardSupplement(); error.value = errorText(e); }
   } finally {
     if (ticket === generation) loading.value = false;
   }
 }
-watch(id, refresh, { immediate: true });
+watch([id, () => props.readOnlyRecord], () => {
+  discardSupplement();
+  void refresh();
+}, { immediate: true });
 watch(
   () => session.currentScope(),
   (scope) => {
@@ -269,10 +339,33 @@ onUnmounted(() => {
   stopStatusRefresh();
   generation++;
 });
-defineExpose({ refresh, dirty, busy, editing: deleteDialog, closeEditing });
-const fields = computed(() =>
-  record.value ? recordDetailFields(record.value.warehouseType) : [],
-);
+defineExpose({ refresh, dirty, busy: editingBusy, editing: voidDialog, closeEditing });
+function recordFieldText(item: RecordItem, key: string) {
+  const values = item.detail;
+  if (key === "materialOrigin") return originLabel(values[key]) || "未提供";
+  if (key === "workerName" && values.dutyReviewRequired) return "待管理员核验";
+  if (key === "emergencyStatus") return ({
+    NONE: "正常", PENDING: "应急入库待核对", MATCHED: "已匹配设备记录", SEPARATE: "已确认为独立批次",
+  } as Record<string,string>)[String(values[key])] || "未提供";
+  if (key === "storageArea" || key === "inboundAreaName" || key === "outboundAreaName")
+    return values[key] || "未分区";
+  if (key === "traceStatus") {
+    const status = String(values[key] || "");
+    return ({ COMPLETE:"来源已确认", PENDING:"来源待核对" } as Record<string,string>)[status] || detailValue(status);
+  }
+  if (key === "woodSpeciesCode") return detailValue(values.woodSpeciesName || session.production?.woodSpecies.find(s => s.value === values[key])?.label || values[key]);
+  const targetIds: unknown = values[key];
+  if (key === "targetDeviceIds" && Array.isArray(targetIds)) return targetIds.map(id => session.production?.targetDevices.find(d => d.id === String(id))?.name || String(id)).join("、") || "未提供";
+  return detailValue(values[key]);
+}
+const fields = computed(() => {
+  const batch = record.value;
+  if (!batch) return [];
+  return recordDetailFields(batch.warehouseType, batch.detail.materialOrigin).filter(f =>
+    (f.key !== "outboundAreaName" || batch.stockStatus === "OUTBOUND") &&
+    (batch.warehouseType !== "RAW_WOOD" || !["deviceName", "workerName", "outboundWorkerName"].includes(f.key) || batch.detail[f.key] != null)
+  );
+});
 const traceFields = computed(() => {
   const trace = record.value?.sourceTrace;
   return trace
@@ -357,35 +450,6 @@ async function regenerate() {
     busy.value = false;
   }
 }
-async function queuePrinting() {
-  if (!canQueue.value || !record.value || !label.value) return;
-  const scope = session.currentScope(),
-    requestedId = record.value.id,
-    labelId = label.value.id;
-  busy.value = true;
-  operationError.value = "";
-  try {
-    if (!(await confirm(
-      "提交后台首次打印",
-      "只为当前已入库批次提交首次打印，由后台选择已绑定的工厂电脑执行。不会新增入库。确认继续？",
-    ))) return;
-    if (scope !== session.currentScope() || requestedId !== id.value ||
-        labelId !== label.value?.id || !visibleRecord.value || loading.value ||
-        record.value?.voidFlag || labelError.value || cloudPrintError.value ||
-        !printJobsLoaded.value || cloudPrint.value || pendingLabelPrint.value ||
-        label.value?.status !== "READY" || label.value.templateCode !== "PC_80") return;
-    const job = await api.queue(requestedId, labelId);
-    if (scope !== session.currentScope() || requestedId !== id.value) return;
-    cloudPrint.value = job;
-    printJobsLoaded.value = true;
-    toast("已交给后台安排打印，请核对任务与现场出纸");
-  } catch (e) {
-    if (scope === session.currentScope() && requestedId === id.value)
-      operationError.value = errorText(e);
-  } finally {
-    busy.value = false;
-  }
-}
 async function retryCurrentLabel() {
   if (busy.value || !label.value || labelError.value || !visibleRecord.value) return;
   const scope = session.currentScope(), requestedId = id.value,
@@ -415,19 +479,29 @@ async function retryCurrentLabel() {
     busy.value = false;
   }
 }
-async function remove() {
-  if (!record.value || !reason.value.trim()) {
-    operationError.value = "请填写删除原因";
-    return;
-  }
-  if (busy.value) return;
+async function submitVoid() {
+  const row = record.value, scope = recordScope.value, mode = voidMode.value;
+  if (!row || !visibleRecord.value || !canVoid.value || mode === "NONE" || !voidDialog.value || editingBusy.value) return;
+  operationError.value = voidReasonError(mode, reason.value, "请填写作废原因");
+  if (operationError.value) return;
+  const note = reason.value.trim();
   busy.value = true;
-  operationError.value = "";
   try {
-    await api.delete(record.value, reason.value.trim());
-    toast("已删除业务记录");
-    deleteDialog.value = false;
-    emit("deleted", id.value);
+    const eligible = await api.voidEligibility(row.id);
+    if (scope !== session.currentScope() || row !== record.value) return;
+    if (eligible.mode !== mode) {
+      voidMode.value = eligible.mode;
+      voidDialog.value = canVoid.value;
+      operationError.value = "作废资格已变化，请重新核对";
+      return;
+    }
+    const updated = await api.voidMovement(row.id, undefined, note, row.version, mode);
+    if (scope !== session.currentScope() || row !== record.value) return;
+    toast(updated.status === "PENDING" ? "已提交作废申请" : "已作废本批记录");
+    voidDialog.value = false;
+    reason.value = "";
+    voidMode.value = "NONE";
+    emit("voided", row.id);
     if (!props.embedded) uni.redirectTo({ url: "/pages/records/index" });
   } catch (e) {
     operationError.value = errorText(e);
@@ -436,6 +510,8 @@ async function remove() {
   }
 }
 const operationLabels: Record<string, string> = {
+  CHANGE_AREA: "整批换区",
+  SUPPLEMENT: "补录",
   CREATE: "入库",
   OUTBOUND: "整批出库",
   DELETE: "删除",
@@ -482,11 +558,11 @@ const operationLabels: Record<string, string> = {
             sourceLabels[record.quantitySource]
           }}</view></view
         ><view class="panel"
-          ><view class="form-heading">批次信息</view
+          ><view class="form-heading">批次信息</view><view class="detail-row"><text>实体仓</text><text>{{ record.warehouseName || session.locations.find(w => w.id === record?.warehouseId)?.warehouseName || "历史仓库" }}</text></view
           ><view class="detail-row"
             ><text class="detail-key">来源渠道</text
             ><text class="detail-value">{{
-              sourceChannel(record.quantitySource)
+              sourceChannel(record.quantitySource, record.detail.operationSource)
             }}</text></view
           ><view class="detail-row"
             ><text class="detail-key">数量来源</text
@@ -501,7 +577,7 @@ const operationLabels: Record<string, string> = {
           ><view class="detail-row"
             ><text class="detail-key">业务日期</text
             ><text class="detail-value">{{
-              chineseDate(record.recordDate)
+              record.businessAtMs != null ? recordTime(record.businessAtMs, "YYYY/MM/DD HH:mm") : chineseDate(record.recordDate)
             }}</text></view
           ><view class="detail-row"
             ><text class="detail-key">登记时间</text
@@ -513,16 +589,20 @@ const operationLabels: Record<string, string> = {
             ><text class="detail-value">{{
               recordTime(record.outboundAtMs)
             }}</text></view
-          ><view class="detail-row" v-for="field in fields" :key="field.key"
+          ><view v-if="readOnlyRecord && record.detail.outboundNo" class="detail-row"><text class="detail-key">出库单号</text><text class="detail-value">{{ record.detail.outboundNo }}</text></view
+          ><button v-if="!readOnlyRecord && session.locations.some(w=>w.id===record?.warehouseId && w.actions?.includes('HISTORY'))" class="link" @click="go('ledger','warehouse='+record.warehouseType+'&direction=OUT&recordId='+record.id)">查看历次出库单</button><view class="detail-row" v-for="field in fields" :key="field.key"
             ><text class="detail-key"
               >{{ field.label
               }}{{ field.unit ? " (" + field.unit + ")" : "" }}</text
             ><text class="detail-value">{{
-              detailValue(record.detail[field.key])
+              recordFieldText(record, field.key)
             }}</text></view
           ></view
-        ><view v-if="record.warehouseType === 'RAW_WOOD'" class="panel"
-          ><view class="form-heading">14档径级码单</view
+        ><StorageAreaMove v-if="!readOnlyRecord && record.warehouseId"
+          :key="record.id + '-' + record.version" :record="record" :live="active" :draft-pending="supplementDirty || editingBusy" @saved="refresh" />
+        <view v-if="record.detail.dutyReviewRequired" class="notice amber">业务时间内无设备班次，生产人待管理员核验补录。</view>
+        <RecordSupplement v-if="supplementDraft && canSupplement(record)" ref="supplement" :record="record" :live="active !== false" :draft="supplementDraft" :scanner="supplementScan" :can-edit="canSupplement" :key="record.id" @saved="supplementSaved" /><view v-if="record.warehouseType === 'RAW_WOOD'" class="panel"
+          ><view class="form-heading">径级码单</view
           ><view class="tally-grid"
             ><view v-for="d in tallyDiameters" :key="d" class="detail-row"
               ><text class="detail-key">{{ d }} 公分</text
@@ -531,7 +611,7 @@ const operationLabels: Record<string, string> = {
               ></view
             ></view
           ></view
-        ><view class="panel"
+        ><template v-if="canPrint"><view class="panel"
           ><view class="row"
             ><text class="form-heading" style="margin: 0">二维码与标签</text
             ><text
@@ -544,6 +624,7 @@ const operationLabels: Record<string, string> = {
                   FAILED: "生成失败",
                   PENDING: "待生成",
                   GENERATING: "生成中",
+                  RECYCLED: label.fileOssId ? "等待回收图片" : "图片已回收",
                 }[label.status]
               }}</text
             ></view
@@ -552,9 +633,9 @@ const operationLabels: Record<string, string> = {
             label.errorMessage
           }}</view
           ><button
-            v-if="label?.status === 'FAILED'"
+            v-if="label?.status === 'FAILED' && !labelRetiredAfterOutbound(record)"
             class="secondary"
-            :disabled="busy || !!labelError"
+            :disabled="busy || !!labelError || mandatoryUpdate"
             @click="retryCurrentLabel"
           >
             重试当前标签版本</button
@@ -563,7 +644,7 @@ const operationLabels: Record<string, string> = {
               查看凭证</button
             ><button
               class="secondary"
-              :disabled="busy || (!pendingLabelPrint && !!generatePrintBlockReason)"
+              :disabled="busy || (!pendingLabelPrint && (mandatoryUpdate || !!generatePrintBlockReason))"
               :loading="busy"
               @click="regenerate"
             >
@@ -581,24 +662,21 @@ const operationLabels: Record<string, string> = {
             >{{ generatePrintBlockReason }}</view
           ></view
         ><view v-if="cloudPrint" class="panel device-print-result">
-          <view class="form-heading">{{
-            cloudPrint.executionMode !== "PC_AGENT"
-              ? "历史终端打印任务"
-              : "工厂标签打印"
-          }}</view>
+          <view class="form-heading help-heading">
+            <text>{{ cloudPrint.executionMode !== "PC_AGENT" ? "历史终端打印任务" : "工厂标签打印" }}</text>
+            <PrintHelp v-if="hasPrintHelp(cloudPrint)" :job="cloudPrint" />
+          </view>
           <view class="notice">{{
             printStatusText(cloudPrint)
           }}</view>
-          <view class="subtext">{{
+          <view v-if="!hasPrintHelp(cloudPrint) || cloudPrint.lastError || printQueueNoticeClass(cloudPrint) === 'amber'" class="subtext safe-word">{{
             cloudPrint.printerName ||
-            (cloudPrint.printerId
-              ? "打印机 " + cloudPrint.printerId
-              : "等待分配打印机")
+            (cloudPrint.printerId ? "打印机 " + cloudPrint.printerId : "等待分配打印机")
           }}</view>
-          <view v-if="cloudPrint.status === 'SUBMITTED' || isWindowsQueueAccepted(cloudPrint)" class="subtext">{{
+          <view v-if="!hasPrintHelp(cloudPrint) && (cloudPrint.protocol === 'GPRINTER_TSPL' || cloudPrint.status === 'SUBMITTED')" class="subtext">{{
             printSubmissionText(cloudPrint)
           }}</view>
-          <view v-if="printQueueObservationText(cloudPrint)" class="notice" :class="{ amber: printNeedsAttention(cloudPrint) }">
+          <view v-if="printQueueObservationText(cloudPrint)" class="notice" :class="printQueueNoticeClass(cloudPrint)">
             队列跟踪：{{ printQueueObservationText(cloudPrint) }}
           </view>
           <view v-if="cloudPrint.lastError" class="subtext">{{
@@ -620,36 +698,21 @@ const operationLabels: Record<string, string> = {
           v-else-if="printJobsLoaded && !cloudPrintError"
           class="panel device-print-result"
         >
-          <view class="form-heading">后台首次打印</view>
-          <view v-if="!serverManaged" class="notice amber"
-            >本仓未确认启用自动打印。已有电脑标签仍可手动提交，由后台核对当前电脑绑定；APP
-            不选择打印机。</view
-          >
-          <view
-            v-if="label?.status === 'READY' && label.templateCode !== 'PC_80'"
-            class="notice amber"
-            >当前为旧版标签，点击“生成电脑标签并打印”即可生成并交给电脑打印。旧标签和入库记录均保留。</view
-          >
-          <view v-else-if="label?.status !== 'READY'" class="subtext"
-            >点击“生成电脑标签并打印”后，标签就绪时电脑会自动打印。</view
-          >
-          <view v-else class="subtext"
-            >当前批次尚无打印任务，由后台分配执行电脑，无需在 APP
-            选择打印机。</view
-          >
-          <button
-            class="primary"
-            :disabled="!canQueue"
-            :loading="busy"
-            @click="queuePrinting"
-          >
-            提交后台首次打印
-          </button> </view
+          <view class="form-heading help-heading">
+            <text>本批次暂无打印任务</text>
+            <HelpButton
+              v-if="label?.status !== 'RECYCLED' && !generatePrintBlockReason && !pendingLabelPrint"
+              title="首次打印说明"
+              content="如需打印，请在上方生成新标签。后台将核对生产设备或入库账号的默认打印机。"
+            />
+          </view>
+          <view v-if="label?.status === 'RECYCLED'" class="subtext">{{ record.stockStatus === "OUTBOUND" ? "下道工序可扫描纸质标签核对来源。" : "批次已恢复在库，可重新生成同码标签。" }}</view>
+        </view
         ><view class="button-row"
           ><button
             class="secondary"
             :disabled="busy || loading"
-            @click="refresh"
+            @click="refreshStatus"
           >
             刷新标签与打印状态</button
           ><button
@@ -659,12 +722,10 @@ const operationLabels: Record<string, string> = {
             工厂打印状态
           </button></view
         >
-        <view v-if="routeError" class="notice amber"
-          >后台打印配置暂未读取成功：{{ routeError }}</view
-        ><view v-if="cloudPrintError" class="notice amber"
+        <view v-if="cloudPrintError" class="notice amber"
           >打印状态暂未读取成功：{{
             cloudPrintError
-          }}。可进入打印状态核对。</view
+          }}。可进入打印状态核对。</view></template
         ><view v-if="record.quantitySource !== 'APP_INPUT'" class="panel"
           ><view class="form-heading">机器采集追溯</view
           ><view class="detail-row"
@@ -716,47 +777,45 @@ const operationLabels: Record<string, string> = {
         ><view v-if="operationError" class="error-box">{{
           operationError
         }}</view
-        ><view class="button-row"
+        ><view v-if="!readOnlyRecord" class="button-row"
           ><button
             class="primary"
-            :disabled="record.stockStatus !== 'IN_STOCK' || !!record.voidFlag"
+            v-if="session.outboundTypes.includes(record.warehouseType)"
+            :disabled="mandatoryUpdate || record.stockStatus !== 'IN_STOCK' || !!record.voidFlag"
             @click="go('checkout', 'id=' + record.id)"
           >
             {{
               record.stockStatus === "OUTBOUND" ? "该批已出库" : "整批出库"
             }}</button
-          ><button
+          ><button v-if="canPrint"
             class="secondary"
             @click="go('print', 'recordId=' + record.id)"
           >
             打印状态
           </button></view
         ><button
-          v-if="session.can('inout:record:delete')"
+          v-if="canVoid"
           class="link"
           style="color: #ffadb0"
-          @click="
-            deleteDialog = true;
-            reason = '';
-            exit.reset();
-          "
+          @click="openVoid"
         >
-          删除本批记录
+          {{ voidMode === "REQUEST" ? "申请作废" : "作废入库单" }}
         </button></template
       ></AsyncState
-    ><view v-if="deleteDialog" class="modal-mask"
+    ><view v-if="voidDialog" class="modal-mask"
       ><view class="modal"
-        ><view class="modal-title">确认删除记录</view
+        ><view class="modal-title">{{ voidMode === "REQUEST" ? "申请作废本批记录" : "确认作废本批记录" }}</view
         ><view class="notice amber"
-          >删除会影响库存和统计，并保留操作记录。已发送的纸张无法撤回。</view
+          >{{ voidMode === "REQUEST" ? "批准后回滚库存。待审批期间本单仍计入有效业务。" : "作废后本批退出有效库存与统计，保留原因及原单据。" }}</view
         ><view class="field"
-          ><text class="field-label">删除原因 *</text
+          ><text class="field-label">{{ voidMode === "REQUEST" ? "作废原因 *" : "作废说明（选填）" }}</text
           ><view class="input-box">
             <textarea
               v-model="reason"
+              :disabled="editingBusy"
               maxlength="500"
               auto-height
-              placeholder="请输入删除原因"
+              placeholder="请输入作废原因"
             /></view></view
         ><view v-if="operationError" class="error-text">{{
           operationError
@@ -768,9 +827,9 @@ const operationLabels: Record<string, string> = {
             class="danger"
             :disabled="busy"
             :loading="busy"
-            @click="remove"
+            @click="submitVoid"
           >
-            确认删除
+            {{ voidMode === "REQUEST" ? "提交申请" : "确认作废" }}
           </button></view
         ></view
       ></view

@@ -1,6 +1,10 @@
 {
   "pages": [
-    { "path": "pages/login/index", "style": { "navigationStyle": "custom" } },
+    {
+      "path": "pages/login/index",
+      "style": { "navigationStyle": "custom", "navigationBarTitleText": "MOM生产运营管理系统" }
+    },
+    { "path": "pages/workstation/index", "style": { "navigationStyle": "custom" } },
     {
       "path": "pages/home/index",
       "style": { "navigationStyle": "custom", "enablePullDownRefresh": true }
@@ -9,13 +13,20 @@
       "path": "pages/warehouse/index",
       "style": { "navigationStyle": "custom", "enablePullDownRefresh": true }
     },
+    { "path": "pages/work/index", "style": { "navigationStyle": "custom" } },
+    { "path": "pages/factory-settings/index", "style": { "navigationStyle": "custom" } },
     { "path": "pages/entry/index", "style": { "navigationStyle": "custom" } },
     {
       "path": "pages/records/index",
       "style": { "navigationStyle": "custom", "enablePullDownRefresh": true }
     },
+    { "path": "pages/customers/index", "style": { "navigationStyle": "custom" } },
+    { "path": "pages/ledger/index", "style": { "navigationStyle": "custom" } },
+    { "path": "pages/approvals/index", "style": { "navigationStyle": "custom" } },
+    { "path": "pages/handover/index", "style": { "navigationStyle": "custom" } },
     { "path": "pages/detail/index", "style": { "navigationStyle": "custom" } },
     { "path": "pages/scan/index", "style": { "navigationStyle": "custom" } },
+    { "path": "pages/finished-scan/index", "style": { "navigationStyle": "custom" } },
     {
       "path": "pages/checkout/index",
       "style": { "navigationStyle": "custom" }
@@ -25,6 +36,7 @@
       "path": "pages/statistics/index",
       "style": { "navigationStyle": "custom" }
     },
+    { "path": "pages/statistics-filter/index", "style": { "navigationStyle": "custom" } },
     {
       "path": "pages/print/index",
       "style": { "navigationStyle": "custom", "enablePullDownRefresh": true }
@@ -34,9 +46,7 @@
       "style": { "navigationStyle": "custom" }
     },
     { "path": "pages/mine/index", "style": { "navigationStyle": "custom" } },
-    { "path": "pages/members/index", "style": { "navigationStyle": "custom" } },
-    { "path": "pages/host/index", "style": { "navigationStyle": "custom" } },
-    { "path": "pages/capture/index", "style": { "navigationStyle": "custom" } }
+    { "path": "pages/members/index", "style": { "navigationStyle": "custom" } }
   ],
   "globalStyle": {
     "backgroundColor": "#02192f",

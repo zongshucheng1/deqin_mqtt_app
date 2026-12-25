@@ -1,11 +1,13 @@
 import type { CreateRecord, Warehouse } from "./types";
 import { validDate } from "./format";
+import { isBoard } from "./warehouse";
 export interface Field {
   key: string;
   label: string;
   required?: boolean;
-  type?: "text" | "decimal" | "integer" | "select";
+  type?: "text" | "decimal" | "integer" | "select" | "combo";
   options?: string[];
+  choices?: { value: string; label: string }[];
   max?: number;
   scale?: number;
   min?: string;
@@ -44,11 +46,36 @@ const sel = (key: string, label: string, options: string[]): Field => ({
   options,
   required: true,
 });
-export const tallyDiameters = Array.from({ length: 14 }, (_, i) => 6 + i * 2);
+const teamOptions = ["早", "中", "晚"];
+export const tallyDiameters = Array.from({ length: 19 }, (_, i) => 6 + i * 2);
 export const rawLengthField: Field = {
   ...dec("lengthMm", "原木长度", 3, "999999999.999", "0", "mm"),
   placeholder: "请输入长度，例如2600",
-  hint: "同一批原木长度须一致，2600 mm = 2.6米；方量根据长度和径级码单自动计算。",
+  hint: "同一批原木长度须一致，2600 mm = 2.6米。",
+};
+export const moistureField = dec("moisturePct", "含水率", 2, "100", "0", "%");
+export function validSettingInteger(input: string) {
+  return /^[0-9]{1,9}$/.test(input);
+}
+export function voidReasonError(mode: "DIRECT" | "REQUEST" | "NONE", reason: string, missing = "请填写申请理由") {
+  if (mode !== "DIRECT" && mode !== "REQUEST") return "当前单据不可作废";
+  if (mode === "REQUEST" && !reason.trim()) return missing;
+  if (reason.trim().length > 500) return "作废说明或申请理由不能超过 500 字";
+  return "";
+}
+export const woodGrades = ["A", "B", "C", "D"];
+export const drynessOptions = ["干", "半干", "湿"];
+export const woodScaleField = {
+  ...dec("woodScalePct", "原木成数", 2, "100", "0", "%"),
+  placeholder: "0 至 100",
+};
+export const customerCodeField = txt("customerCode", "客户代码", 32, false);
+export const supplierField = txt("purchaseSupplierName", "供应商（选填）", 100, false);
+export const supplierBatchField = txt("supplierBatchNo", "供应商批号（选填）", 64, false);
+export const densityRatioField = {
+  ...dec("densityRatio", "密度比", 6, "999999.999999"),
+  required: false,
+  placeholder: "正数，最多 6 位小数",
 };
 export const commonFields: Field[] = [
   txt("recordNo", "入库编号", 64),
@@ -64,14 +91,16 @@ export const commonFields: Field[] = [
 export const detailFields: Record<Warehouse, Field[]> = {
   RAW_WOOD: [
     rawLengthField,
-    txt("woodSpecification", "原木规格"),
-    txt("woodGrade", "等级", 30),
+    dec("volumeGe6M3", "六公分及以上方量", 6, "999999999999999999.999999", "0", "m³"),
+    dec("volumeLt6M3", "六公分以下方量", 6, "999999999999999999.999999", "0", "m³"),
+    { ...txt("woodSpeciesCode", "原木种类"), type: "select" },
+    sel("woodGrade", "等级", woodGrades),
+    sel("dryness", "干湿度", drynessOptions),
     txt("supplierName", "供应商"),
     txt("vehiclePlateNo", "车牌号", 30),
-    dec("woodPercentage", "成数", 2, "9999.99"),
+    woodScaleField,
     dec("largeDiameterRatioPct", "大码比例", 2, "100", "0", "%"),
     dec("diameter14RatioPct", "14公分比例", 2, "100", "0", "%"),
-    txt("storageArea", "存放区域"),
     {
       ...dec("unitPrice", "单价", 2, "9999999999.99"),
       hint: "沿用现场计价口径",
@@ -79,17 +108,20 @@ export const detailFields: Record<Warehouse, Field[]> = {
     dec("totalPrice", "总价", 2, "999999999999.99"),
   ],
   PEELING: [
-    txt("team", "班组", 50),
-    txt("machineNumber", "机器编号", 64),
+    customerCodeField,
+    sel("team", "班组", teamOptions),
     dec("lengthMm", "长度", 3, "999999999.999", "0.000", "mm"),
     dec("widthMm", "宽度", 3, "999999999.999", "0.000", "mm"),
     dec("thicknessMm", "厚度", 3, "999999999.999", "0.000", "mm"),
-    txt("issuerName", "开单员"),
-    txt("boardAttribute", "板材属性"),
-    txt("inspectorName", "质检员"),
+    txt("issuerName", "开单员", 100, false),
+    { ...txt("boardAttribute", "板材属性"), type: "combo", options: ["面板", "芯板", "背板"] },
+    { ...txt("grade", "旋切等级", 64), type: "combo", options: ["A", "B", "C", "D"] },
+    txt("inspectorName", "质检员", 100, false),
   ],
   DRYING: [
-    txt("customerName", "客户名称"),
+    customerCodeField,
+    densityRatioField,
+    { ...txt("boardAttribute", "板材属性"), type: "combo", options: ["面板", "芯板", "背板"] },
     {
       ...dec("lengthMm", "长度", 2, "99999999.99", "0.00", "mm"),
       hint: "人工规格1270mm",
@@ -98,19 +130,7 @@ export const detailFields: Record<Warehouse, Field[]> = {
       ...dec("widthMm", "宽度", 2, "99999999.99", "0.00", "mm"),
       hint: "人工规格630mm",
     },
-    sel("thicknessMm", "厚度 mm", [
-      "1.7",
-      "2.0",
-      "2.2",
-      "2.4",
-      "2.6",
-      "2.8",
-      "3.0",
-      "3.2",
-      "3.6",
-      "4.0",
-      "4.2",
-    ]),
+    dec("thicknessMm", "厚度", 2, "99999999.99", "0.00", "mm"),
     {
       key: "qualityRatioPct",
       label: "质量比",
@@ -120,15 +140,16 @@ export const detailFields: Record<Warehouse, Field[]> = {
       maximum: "100",
       unit: "%",
     },
-    sel("grade", "等级", ["A", "B", "C", "D"]),
-    sel("boardInStatus", "进板状态", ["S", "H"]),
-    sel("team", "班组", ["早", "中", "晚"]),
+    { ...txt("grade", "烘干等级", 64), type: "combo", options: ["A", "B", "C", "D"] },
+    { ...txt("boardInStatus", "进板状态", 64), type: "combo", options: ["S", "H"] },
+    sel("team", "班组", teamOptions),
   ],
   WOOD_CORE: [
-    txt("machineNumber", "机器编号", 64),
+    { ...txt("woodSpeciesCode", "原木种类"), type: "select" },
+    dec("lengthMm", "木芯长度", 3, "999999999.999", "0.000", "mm"),
     dec("diameterMm", "木芯直径", 3, "999999999.999", "0.000", "mm"),
   ],
-  WHITE_BARK: [txt("machineNumber", "机器编号", 64)],
+  WHITE_BARK: [{ ...txt("woodSpeciesCode", "原木种类"), type: "select" }],
 };
 export function decimalCompare(a: string, b: string): number {
   const normalize = (v: string) => {
@@ -155,10 +176,13 @@ export function validateField(field: Field, value: string): string | undefined {
       return "原木长度最多保留3位小数。";
   }
   if (!value.trim()) return field.required ? `请填写${field.label}` : undefined;
-  if (field.type === "select" && !field.options?.includes(value))
+  if (field.type === "select" && ((field.options && !field.options.includes(value)) ||
+    (field.choices && !field.choices.some(choice => choice.value === value))))
     return `请选择有效的${field.label}`;
   if (field.type === "integer" || field.type === "decimal") {
     const scale = field.type === "integer" ? 0 : field.scale || 0;
+    if (field.key === "densityRatio" && !/^\d{1,6}(?:\.\d{1,6})?$/.test(value))
+      return "密度比须为正数，整数和小数部分均最多6位";
     if (
       !(
         scale === 0 ? /^\d+$/ : new RegExp(`^\\d+(?:\\.\\d{1,${scale}})?$`)
@@ -169,7 +193,10 @@ export function validateField(field: Field, value: string): string | undefined {
       return `${field.label}超出允许范围`;
     const zeroAllowed =
       [
-        "woodPercentage",
+        "volumeGe6M3",
+        "volumeLt6M3",
+        "moisturePct",
+        "woodScalePct",
         "largeDiameterRatioPct",
         "diameter14RatioPct",
         "unitPrice",
@@ -182,14 +209,35 @@ export function validateField(field: Field, value: string): string | undefined {
     return `${field.label}最多${field.max}字`;
   return undefined;
 }
+export function rawTallyError(total: bigint, quantity: string, smallVolume: unknown): string | undefined {
+  if (!/^\d+$/.test(quantity)) return;
+  const received = BigInt(quantity);
+  if (total > received) return "码单合计不能超过入库总根数";
+  if (total < received && !(Number(smallVolume) > 0))
+    return "六公分以下方量为零时，码单合计须等于入库总根数";
+}
+export function entryFields(data: CreateRecord): Field[] {
+  const fields = detailFields[data.warehouseType];
+  if (data.materialOrigin !== "PURCHASE") return fields;
+  return fields.filter(f => !["team", "boardInStatus"].includes(f.key))
+    .map(f => f.key === "qualityRatioPct" ? { ...f, required: false } : f);
+}
 export function validateEntry(
   data: CreateRecord,
   includeTally = true,
 ): Record<string, string> {
   const errors: Record<string, string> = {};
+  if (!data.expectedDutyId) errors.expectedDutyId = "请先接班并核对本账号的入库当班人";
+  if (isBoard(data.warehouseType) && data.materialOrigin !== "PURCHASE" && !data.deviceId)
+    errors.deviceId = "请选择本次入库的生产设备";
+  if (data.materialOrigin === "PURCHASE") {
+    for (const field of [supplierField, supplierBatchField]) {
+      const e = validateField(field, field === supplierField ? data.purchaseSupplierName || "" : data.supplierBatchNo || "");
+      if (e) errors[field.key] = e;
+    }
+  }
   if (!validDate(data.recordDate)) errors.recordDate = "请选择有效业务日期";
-  const requiredNo = ["PEELING", "DRYING"].includes(data.warehouseType);
-  if (requiredNo) {
+  if (!["RAW_WOOD", "PEELING", "DRYING"].includes(data.warehouseType) && data.recordNo?.trim()) {
     const e = validateField(commonFields[0], data.recordNo || "");
     if (e) errors.recordNo = e;
   }
@@ -204,16 +252,16 @@ export function validateEntry(
   } as Field;
   const qe = validateField(q, data.quantity);
   if (qe) errors.quantity = qe;
-  for (const f of detailFields[data.warehouseType]) {
+  for (const f of entryFields(data)) {
     const e = validateField(f, String(data.detail[f.key] ?? ""));
     if (e) errors[f.key] = e;
   }
-  if (
-    data.warehouseType === "DRYING" &&
-    (decimalCompare(String(data.detail.lengthMm), "1270") !== 0 ||
-      decimalCompare(String(data.detail.widthMm), "630") !== 0)
-  )
-    errors.lengthMm = "人工烘干规格须为1270 × 630 mm";
+  if (isBoard(data.warehouseType)) {
+    const e = validateField(moistureField, data.moisturePct || "");
+    if (e) errors.moisturePct = e;
+  }
+  if (data.warehouseType === "RAW_WOOD" && ["volumeGe6M3", "volumeLt6M3"].every(k => decimalCompare(String(data.detail[k] || "0"), "0") === 0))
+    errors.volumeGe6M3 = "两档方量合计须大于零";
   if (data.warehouseType === "RAW_WOOD" && includeTally) {
     let total = 0n;
     for (const diameter of tallyDiameters) {
@@ -223,8 +271,8 @@ export function validateEntry(
         errors[key] = "各径级须为0至2147483647的整数";
       else total += BigInt(value);
     }
-    if (!/^\d+$/.test(data.quantity) || total !== BigInt(data.quantity || 0))
-      errors.tally = "码单合计必须等于基础信息中的原木根数";
+    const error = rawTallyError(total, data.quantity, data.detail.volumeLt6M3);
+    if (error) errors.tally = error;
   }
   return errors;
 }
@@ -242,6 +290,7 @@ export function initialEntry(
   }
   return {
     warehouseType,
+    materialOrigin: isBoard(warehouseType) ? "PRODUCTION" : "GENERAL",
     recordDate: date,
     recordNo: "",
     quantity: "",

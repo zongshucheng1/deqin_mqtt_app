@@ -1,6 +1,7 @@
 import { sessionToken } from "./session-token";
 import { deployment, currentDeploymentIdentity, deploymentRevision } from "./deployment";
 import { encryptPayload } from "./encryption";
+import { activeWrites, assertAllowedWrite, dropWorkAllowance } from "./update-gate";
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -21,6 +22,7 @@ export interface ApiResponse<T> {
 }
 let redirecting = false;
 function sessionExpired() {
+  dropWorkAllowance();
   try {
     sessionToken.clear();
   } catch {
@@ -60,7 +62,11 @@ export async function request<T>(
     path === "/auth/login"
       ? encryptPayload(options.data)
       : null;
-  return new Promise((resolve, reject) => {
+  if (options.write) {
+    assertAllowedWrite(path);
+    activeWrites.value++;
+  }
+  return new Promise<T>((resolve, reject) => {
     const token = options.auth === false ? "" : sessionToken.get();
     const url = endpoint();
     const identity = currentDeploymentIdentity();
@@ -250,5 +256,7 @@ export async function request<T>(
           ),
         ),
     });
+  }).finally(() => {
+    if (options.write) activeWrites.value--;
   });
 }
