@@ -1,5 +1,6 @@
 package com.deqin.inout.host
 
+import com.deqin.inout.host.android.HttpBackendClient
 import com.deqin.inout.host.android.VerifiedDocumentFetcher
 import com.deqin.inout.host.android.warehouseLabelUri
 import com.deqin.inout.host.core.sha256
@@ -11,6 +12,17 @@ import org.junit.Test
 
 class WarehouseLabelDownloadTest {
     private val path = "inout/labels/download/" + "a".repeat(43)
+
+    @Test fun productionLanProxyPrefixIsScopedToConfiguredOrigin() {
+        val production = "http://192.168.51.99/prod-api"
+        HttpBackendClient(production, "test") { "test" }
+        assertEquals("$production/$path", warehouseLabelUri(production, path).toString())
+        for (base in listOf("http://192.168.51.98/prod-api", "http://192.168.51.99:8080/prod-api",
+                "$production/other", "$production?x=1", "http://user@192.168.51.99/prod-api")) {
+            assertTrue(base, runCatching { HttpBackendClient(base, "test") { "test" } }.isFailure)
+            assertTrue(base, runCatching { warehouseLabelUri(base, path) }.isFailure)
+        }
+    }
 
     @Test fun resolvesTicketsUnderApiPrefixAndPreservesAbsoluteLinks() {
         assertEquals("https://factory.example/prod-api/$path", warehouseLabelUri("https://factory.example/prod-api",path).toString())

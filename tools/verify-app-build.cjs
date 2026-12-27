@@ -174,11 +174,11 @@ if (expectedProfile === "development") {
     currentDeployment.apiBaseUrl,
     "Development resources must match the currently configured API address",
   );
-} else
-  assert.ok(
-    /^https:\/\//.test(deploymentProof.apiBaseUrl),
-    "Production APP API must use HTTPS",
-  );
+} else {
+  const { PRODUCTION } = require("./release-type.cjs");
+  assert.equal(deploymentProof.apiBaseUrl, PRODUCTION.lan, "正式 APP 默认连接生产内网");
+  assert.equal(deploymentProof.updateBaseUrl, PRODUCTION.public, "正式 APP 更新使用公网 HTTPS");
+}
 report.deployment = deploymentProof;
 fs.mkdirSync(evidenceDirectory, { recursive: true });
 fs.writeFileSync(

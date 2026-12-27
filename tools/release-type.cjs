@@ -4,7 +4,7 @@ const { createHash, createPublicKey } = require("node:crypto");
 
 const APP_ID = "__UNI__4275A0F";
 const PACKAGE = "com.deqin.inout";
-const PRODUCTION = "https://meizhi.deqin.info/prod-api";
+const PRODUCTION = require("../src/domain/production-urls.json");
 const HEX = /^[a-f0-9]{64}$/;
 const sha256 = data => createHash("sha256").update(data).digest("hex");
 const readJson = file => JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
@@ -19,7 +19,7 @@ function files(root, relative, visit) {
 }
 
 function updateConfig(root, env) {
-  const baseUrl = (env.VITE_APP_UPDATE_BASE_URL || PRODUCTION).trim().replace(/\/+$/, "");
+  const baseUrl = (env.VITE_APP_UPDATE_BASE_URL || PRODUCTION.public).trim().replace(/\/+$/, "");
   const url = new URL(baseUrl);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.toString().replace(/\/+$/, "") !== baseUrl) {
     throw new Error("更新服务必须使用固定 HTTPS 地址");

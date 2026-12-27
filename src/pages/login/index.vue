@@ -5,6 +5,7 @@ import { onBackPress } from "@dcloudio/uni-app";
 import { request } from "../../services/http";
 import {
   backendAddressInfo,
+  productionLanHost,
   deployment,
   currentDeploymentIdentity,
   deploymentStartupError,
@@ -44,7 +45,7 @@ function tapLogo() {
   const now = Date.now();
   logoTaps = logoTaps.filter(time => now - time <= 900);
   logoTaps.push(now);
-  if (logoTaps.length < 3) return;
+  if (logoTaps.length < 4) return;
   logoTaps = [];
   try {
     addressDraft.value = backendAddressInfo().apiBaseUrl;
@@ -367,7 +368,7 @@ onMounted(async () => {
           </view>
           <view v-if="addressError" class="error-text" role="alert">{{ addressError }}</view>
         </view>
-        <view class="subtext">只填 IP 时使用 8080 端口。所选地址保存在本机，退出登录或重启后仍会使用。</view>
+        <view class="subtext">输入 {{ productionLanHost }} 可切回生产内网。其他 IP 默认使用 8080 端口。所选地址保存在本机，退出登录或重启后仍会使用。</view>
         <view class="button-row address-actions">
           <button class="secondary" @click="addressDialogOpen = false">取消</button>
           <button class="primary" @click="saveAddress">保存</button>

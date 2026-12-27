@@ -4,11 +4,12 @@ import {
   isPrivateLanHttpApi,
   type DeploymentConfig,
 } from "../domain/deployment";
+import productionUrls from "../domain/production-urls.json";
 let bootError = "";
 let revision = 0;
 export const deploymentRevision = () => revision;
 const addressKey = "dq.localServiceAddress.v1";
-const meizhiApiBaseUrl = "https://meizhi.deqin.info/prod-api";
+export const productionLanHost = productionUrls.lan.split("/")[2];
 interface DeploymentPorts {
   get(key: string): unknown;
   set(key: string, value: string): void;
@@ -37,7 +38,10 @@ export function backendAddressInfo() {
 
 export function normalizeBackendAddress(value: string): string {
   let address = value.trim().replace(/\/+$/, "");
-  if (address === packageDeployment().apiBaseUrl || address === deployment().apiBaseUrl || address === meizhiApiBaseUrl)
+  if (address === productionLanHost || address === "http://" + productionLanHost)
+    return productionUrls.lan;
+  if (address === packageDeployment().apiBaseUrl || address === deployment().apiBaseUrl ||
+      address === productionUrls.public || address === productionUrls.lan)
     return address;
   if (!address.includes("://")) {
     if (!address.includes(":")) address += ":8080";

@@ -18,6 +18,9 @@ internal fun isAllowedBackendBase(base: URI): Boolean {
     if (base.scheme == "https") return true
     if (base.scheme != "http") return false
     if (host == "127.0.0.1" || host == "10.0.2.2") return true
+    // The production LAN proxy has a path prefix. Relative label tickets use its trailing-slash form.
+    if (base.rawAuthority == "192.168.51.99" &&
+        (base.rawPath == "/prod-api" || base.rawPath == "/prod-api/")) return true
     if (!base.rawPath.isNullOrEmpty() && base.rawPath != "/") return false
     val octets = host.split('.').map { part ->
         val n = part.toIntOrNull() ?: return false

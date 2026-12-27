@@ -57,7 +57,19 @@ test("生产配置必须预置API客户端和公钥，缺项在构建入口报�
     "production",
   );
 });
-test("生产拒绝明文回环和LAN、URL凭据、查询和片段，不能用开发profile环境静默降级", () => {
+test("生产内网反向代理可作为正式和开发包的默认地址，构建与运行时校验一致", () => {
+  const address = "http://192.168.51.99/prod-api";
+  for (const mode of ["production", "development"]) {
+    const config = resolveDeployment({ ...env, VITE_API_BASE_URL: address + "/" }, mode, "app");
+    assert.equal(config.apiBaseUrl, address);
+    assert.ok(isAllowedApiBase(config));
+    for (const other of ["http://192.168.51.99:8080", address + "/other", address + "?x=1", "http://192.168.51.98/prod-api"]) {
+      assert.throws(() => resolveDeployment({ ...env, VITE_API_BASE_URL: other }, mode, "app"), /HTTPS/);
+      assert.equal(isAllowedApiBase({ ...config, apiBaseUrl: other }), false);
+    }
+  }
+});
+test("生产拒绝明文回环和其他LAN、URL凭据、查询和片段，不能用开发profile环境静默降级", () => {
   for (const address of [
     "http://127.0.0.1:8080",
     "http://192.168.1.1:8080",
@@ -84,7 +96,7 @@ test("生产拒绝明文回环和LAN、URL凭据、查询和片段，不能用�
     /mode/,
   );
 });
-test("开发明文仅允许精确127.0.0.1:8080，不允许localhost模拟器别名LAN变端口或路径", () => {
+test("开发联调仅额外允许精确127.0.0.1:8080，不允许localhost模拟器别名LAN变端口或路径", () => {
   const allowed = resolveDeployment(
     { ...env, VITE_API_BASE_URL: "http://127.0.0.1:8080" },
     "development",

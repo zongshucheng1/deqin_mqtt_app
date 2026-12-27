@@ -20,9 +20,9 @@ async function pack(root, args) {
   const buildNo = buildNumber(args, Number(readJson(path.join(root, "src/manifest.json")).versionCode));
   const deployment = await publicDeployment(root);
   const config = updateConfig(root, deployment);
-  if (deployment.VITE_API_BASE_URL !== PRODUCTION || deployment.VITE_APP_UPDATE_BASE_URL !== PRODUCTION ||
-      config.baseUrl !== PRODUCTION || !config.publicKey) {
-    throw new Error("请核对独立的更新公钥及正式业务、更新地址 " + PRODUCTION);
+  if (deployment.VITE_API_BASE_URL !== PRODUCTION.lan || deployment.VITE_APP_UPDATE_BASE_URL !== PRODUCTION.public ||
+      config.baseUrl !== PRODUCTION.public || !config.publicKey) {
+    throw new Error(`请核对独立的更新公钥、业务地址 ${PRODUCTION.lan} 和更新地址 ${PRODUCTION.public}`);
   }
   const home = path.join(root, ".offline-build");
   const archive = path.join(home, "update-history");

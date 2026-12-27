@@ -271,11 +271,11 @@ def valid_info(info, entry):
             and info["entrySha256"] == hashlib.sha256(entry).hexdigest()):
         return False
     # Match the update configuration rather than the separate RSA login key.
-    endpoint = 'https://meizhi.deqin.info/prod-api'
+    endpoints = json.loads((Path(__file__).resolve().parents[1] / "src/domain/production-urls.json").read_text(encoding="utf-8"))
     js = entry.decode("utf-8")
-    prefix = 'baseUrl:"' + endpoint + '",publicKey:"-----BEGIN PUBLIC KEY-----'
+    prefix = 'baseUrl:"' + endpoints["public"] + '",publicKey:"-----BEGIN PUBLIC KEY-----'
     suffix = '-----END PUBLIC KEY-----",runtimeTag:"' + info["runtimeTag"] + '",nativeFingerprint:"' + info["nativeFingerprint"] + '"'
-    if js.count(prefix) != 1 or 'profile:"production",apiBaseUrl:"' + endpoint + '"' not in js:
+    if js.count(prefix) != 1 or 'profile:"production",apiBaseUrl:"' + endpoints["lan"] + '"' not in js:
         return False
     body, found, _ = js.split(prefix, 1)[1].partition(suffix)
     if not found or len(body) > 8192:
@@ -541,7 +541,7 @@ def self_test():
         assert elf_matches(header, abi)
         assert not any(elf_matches(header, other) for other in ABI_ELF if other != abi)
         tests += 1
-    entry = (b'profile:"production",apiBaseUrl:"https://meizhi.deqin.info/prod-api",'
+    entry = (b'profile:"production",apiBaseUrl:"http://192.168.51.99/prod-api",'
              b'baseUrl:"https://meizhi.deqin.info/prod-api",publicKey:"-----BEGIN PUBLIC KEY-----'
              b'\\nYQ==\\n-----END PUBLIC KEY-----",runtimeTag:"5.0",nativeFingerprint:"' + b"b" * 64 + b'"')
     info = dict(schemaVersion=1, environment="production", runtimeTag="5.0", sourceRef="a" * 64,

@@ -63,7 +63,7 @@ function build(root, project, job, deployment) {
   const www = path.join(home, "www");
   const contents = exportWww(proof.output, www, expected);
   const service = contents.get("app-service.js").toString();
-  if (![PRODUCTION, finalConfig.runtimeTag, finalConfig.nativeFingerprint, ...finalConfig.publicKey.split("\n").slice(1, -1)]
+  if (![PRODUCTION.lan, PRODUCTION.public, finalConfig.runtimeTag, finalConfig.nativeFingerprint, ...finalConfig.publicKey.split("\n").slice(1, -1)]
       .every(value => service.includes(value))) throw new Error("运行资源未包含更新配置");
   const releaseInfo = path.join(home, "release.json");
   const metadata = releaseMetadata(proof);
@@ -95,8 +95,8 @@ function build(root, project, job, deployment) {
 }
 
 function releaseMetadata(proof) {
-  if (!proof.releaseReady || proof.profile !== "production" || proof.apiBaseUrl !== PRODUCTION ||
-      proof.updateBaseUrl !== PRODUCTION || !proof.runtimeTag ||
+  if (!proof.releaseReady || proof.profile !== "production" || proof.apiBaseUrl !== PRODUCTION.lan ||
+      proof.updateBaseUrl !== PRODUCTION.public || !proof.runtimeTag ||
       ![proof.sourceRef, proof.nativeFingerprint, proof.entrySha256, proof.updateKeySha256].every(v => HEX.test(v))) {
     throw new Error("正式构建信息不完整或服务地址不符");
   }

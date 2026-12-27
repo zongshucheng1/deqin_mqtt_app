@@ -1,3 +1,5 @@
+import productionUrls from "./production-urls.json";
+
 /** Public deployment metadata only. Never put credentials or private keys here. */
 export interface DeploymentConfig {
   profile: "production" | "development";
@@ -16,6 +18,11 @@ export function isPrivateLanHttpApi(value: string): boolean {
   if (octets.some((part) => part > 255) || (match[2] && Number(match[2]) > 65535)) return false;
   return octets[0] === 10 || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
     (octets[0] === 192 && octets[1] === 168);
+}
+// Only the production reverse proxy and the explicit USB debug endpoint may use HTTP in a build.
+function isAllowedHttpBase(profile: DeploymentConfig["profile"], address: string) {
+  return address === productionUrls.lan ||
+    (profile === "development" && address === "http://127.0.0.1:8080");
 }
 export function resolveDeployment(
   env: Record<string, string | undefined>,
@@ -51,12 +58,9 @@ export function resolveDeployment(
     } catch {
       /* Report the deployment error below. */
     }
-    if (
-      !validHttps &&
-      !(profile === "development" && apiBaseUrl === "http://127.0.0.1:8080")
-    )
+    if (!validHttps && !isAllowedHttpBase(profile, apiBaseUrl))
       failures.push(
-        "API 地址必须使用 HTTPS；显式 development 联调仅允许 http://127.0.0.1:8080",
+        `API 地址必须使用 HTTPS 或生产内网地址 ${productionUrls.lan}，development 另允许 http://127.0.0.1:8080`,
       );
   }
   if (!clientId || !/^[A-Za-z0-9_-]{1,64}$/.test(clientId))
@@ -99,7 +103,6 @@ export function isAllowedApiBase(config: Readonly<DeploymentConfig>): boolean {
   // Keep runtime validation lexical for older Android service contexts without URL.
   return (
     /^https:\/\/[^/?#@\s]+(?:\/[^?#\s]*)?$/.test(config.apiBaseUrl) ||
-    (config.profile === "development" &&
-      config.apiBaseUrl === "http://127.0.0.1:8080")
+    isAllowedHttpBase(config.profile, config.apiBaseUrl)
   );
 }
